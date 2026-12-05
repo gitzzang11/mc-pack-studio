@@ -1,8 +1,18 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type JSZip from "jszip";
-import { Box, Grid2X2, Leaf, RotateCcw, Shirt } from "lucide-react";
+import {
+  Box,
+  Grid2X2,
+  Leaf,
+  Maximize2,
+  RotateCcw,
+  Shirt,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
 import {
   Voxel3DPreview,
   type VoxelPreviewKind,
@@ -59,13 +69,82 @@ export function LivePreviewPanel({
     hasBiomeTint: boolean;
   }>({ modelName: "cube", hasBiomeTint: false });
   const [biomeTintEnabled, setBiomeTintEnabled] = useState(true);
+  const [isExpanded, setIsExpanded] = useState(false);
+  const [modalZoom, setModalZoom] = useState(1);
 
+  const expandDialogRef = useRef<HTMLDialogElement | null>(null);
+  const modalViewportRef = useRef<HTMLDivElement | null>(null);
   const dragOriginRef = useRef<{
     x: number;
     y: number;
     rx: number;
     ry: number;
   } | null>(null);
+
+  useEffect(() => {
+    const dialog = expandDialogRef.current;
+    if (!dialog) return;
+
+    if (isExpanded && previewUrl && selectedPath) {
+      if (!dialog.open) {
+        dialog.showModal();
+      }
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [isExpanded, previewUrl, selectedPath]);
+
+  useEffect(() => {
+    const dialog = expandDialogRef.current;
+    if (!dialog || "closedBy" in HTMLDialogElement.prototype) return;
+
+    let pressedOutside = false;
+    const isOutside = (event: PointerEvent) => {
+      const r = dialog.getBoundingClientRect();
+      return (
+        event.clientX < r.left ||
+        event.clientX > r.right ||
+        event.clientY < r.top ||
+        event.clientY > r.bottom
+      );
+    };
+
+    const handlePointerDown = (event: PointerEvent) => {
+      pressedOutside = isOutside(event);
+    };
+    const handlePointerUp = (event: PointerEvent) => {
+      if (pressedOutside && isOutside(event)) {
+        dialog.close();
+      }
+    };
+
+    dialog.addEventListener("pointerdown", handlePointerDown);
+    dialog.addEventListener("pointerup", handlePointerUp);
+    return () => {
+      dialog.removeEventListener("pointerdown", handlePointerDown);
+      dialog.removeEventListener("pointerup", handlePointerUp);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isExpanded || mode !== "3d") return;
+    const viewport = modalViewportRef.current;
+    if (!viewport) return;
+
+    const handleWheel = (event: WheelEvent) => {
+      if (event.deltaY === 0) return;
+      event.preventDefault();
+      setModalZoom((prev) =>
+        Math.max(
+          0.6,
+          Math.min(2.2, Number((prev * Math.exp(-event.deltaY * 0.0015)).toFixed(2)))
+        )
+      );
+    };
+
+    viewport.addEventListener("wheel", handleWheel, { passive: false });
+    return () => viewport.removeEventListener("wheel", handleWheel);
+  }, [isExpanded, mode]);
 
   const wearableInfo = useMemo(
     () => resolveWearableEquipmentInfo(selectedPath, zipInstance, modifiedTextures),
@@ -177,10 +256,32 @@ export function LivePreviewPanel({
             <Grid2X2 className="h-3 w-3" aria-hidden="true" />
             <span>타일</span>
           </button>
+          <button
+            type="button"
+            disabled={!previewUrl || !selectedPath}
+            onClick={() => {
+              setModalZoom(1);
+              setIsExpanded(true);
+            }}
+            title="미리보기 창 크게 보기"
+            aria-label="미리보기 창 크게 보기"
+            className="flex items-center gap-1 border border-[#333a45] bg-[#13161b] px-1.5 py-0.5 text-[10px] font-medium text-slate-300 hover:border-[#22c55e] hover:text-emerald-300 disabled:opacity-40"
+          >
+            <Maximize2 className="h-3 w-3" aria-hidden="true" />
+            <span>확대</span>
+          </button>
         </div>
       </div>
 
-      <div className="mc-panel relative flex h-40 items-center justify-center overflow-hidden bg-[#111419]">
+      <div
+        onDoubleClick={() => {
+          if (previewUrl && selectedPath) {
+            setModalZoom(1);
+            setIsExpanded(true);
+          }
+        }}
+        className="mc-panel relative flex h-40 items-center justify-center overflow-hidden bg-[#111419]"
+      >
         {!previewUrl || !selectedPath ? (
           <span className="text-[11px] text-slate-500">미리보기 없음</span>
         ) : mode === "3d" ? (
@@ -316,6 +417,202 @@ export function LivePreviewPanel({
           <span>실제 착용 방어구 시트 편집하기</span>
         </button>
       )}
+
+      {/* Expanded Large 3D / Tile Preview Dialog */}
+      <dialog
+        ref={expandDialogRef}
+        aria-labelledby="large-preview-title"
+        onClose={() => setIsExpanded(false)}
+        {...({ closedby: "any" } as Record<string, unknown>)}
+        className="mc-panel m-auto w-full max-w-2xl bg-[#181b21] p-0 text-slate-100 shadow-2xl"
+      >
+        {isExpanded && previewUrl && selectedPath && (
+          <div className="flex flex-col">
+            <div className="flex items-center justify-between gap-2 border-b border-[#333a45] px-4 py-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="border border-[#333a45] bg-[#0f1115] px-2 py-0.5 font-mono text-[11px] text-emerald-300">
+                  {badgeText}
+                </span>
+                <h1
+                  id="large-preview-title"
+                  className="truncate text-sm font-bold text-slate-100"
+                >
+                  미리보기 크게 보기 — {selectedPath.slice(selectedPath.lastIndexOf("/") + 1)}
+                </h1>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  aria-pressed={mode === "3d"}
+                  onClick={() => setMode("3d")}
+                  className={`flex items-center gap-1 border px-2 py-1 text-xs font-medium ${
+                    mode === "3d"
+                      ? "border-[#22c55e] bg-[#22c55e]/15 text-emerald-300"
+                      : "border-[#333a45] bg-[#13161b] text-slate-300 hover:text-slate-100"
+                  }`}
+                >
+                  <Box className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>3D</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={mode === "tile"}
+                  onClick={() => setMode("tile")}
+                  className={`flex items-center gap-1 border px-2 py-1 text-xs font-medium ${
+                    mode === "tile"
+                      ? "border-[#22c55e] bg-[#22c55e]/15 text-emerald-300"
+                      : "border-[#333a45] bg-[#13161b] text-slate-300 hover:text-slate-100"
+                  }`}
+                >
+                  <Grid2X2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>타일</span>
+                </button>
+
+                {canToggleWearable && (
+                  <button
+                    type="button"
+                    aria-pressed={activeKind === "equipped"}
+                    onClick={() =>
+                      setKindOverride({
+                        path: selectedPath,
+                        kind: activeKind === "equipped" ? "item" : "equipped",
+                      })
+                    }
+                    className={`flex items-center gap-1 border px-2 py-1 text-xs font-medium ${
+                      activeKind === "equipped"
+                        ? "border-[#22c55e] bg-[#22c55e]/20 text-emerald-300"
+                        : "border-[#333a45] bg-[#13161b] text-slate-300 hover:text-slate-100"
+                    }`}
+                  >
+                    <Shirt className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{activeKind === "equipped" ? "착용샷" : "아이템"}</span>
+                  </button>
+                )}
+
+                {activeKind === "block" && modelInfo.hasBiomeTint && (
+                  <button
+                    type="button"
+                    aria-pressed={biomeTintEnabled}
+                    onClick={() => setBiomeTintEnabled((prev) => !prev)}
+                    className={`flex items-center gap-1 border px-2 py-1 text-xs font-medium ${
+                      biomeTintEnabled
+                        ? "border-[#22c55e] bg-[#22c55e]/20 text-emerald-300"
+                        : "border-[#333a45] bg-[#13161b] text-slate-300 hover:text-slate-100"
+                    }`}
+                  >
+                    <Leaf className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>바이옴</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => expandDialogRef.current?.close()}
+                  aria-label="큰 미리보기 닫기"
+                  className="ml-1 p-1 text-slate-400 hover:text-slate-100 focus-visible:outline-2 focus-visible:outline-[#22c55e]"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            <div
+              ref={modalViewportRef}
+              className="relative flex h-[450px] w-full items-center justify-center overflow-hidden bg-[#0f1115]"
+            >
+              {mode === "3d" ? (
+                <div
+                  onPointerDown={handlePointerDown}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={handlePointerUp}
+                  onPointerCancel={handlePointerUp}
+                  title="드래그하여 360° 회전 · 휠로 확대/축소"
+                  className="flex h-full w-full cursor-grab items-center justify-center active:cursor-grabbing select-none"
+                  style={{ touchAction: "none" }}
+                >
+                  <Voxel3DPreview
+                    kind={activeKind}
+                    selectedPath={selectedPath}
+                    livePreviewUrl={previewUrl}
+                    zipInstance={zipInstance}
+                    modifiedTextures={modifiedTextures}
+                    wearableInfo={wearableInfo}
+                    rotation={rotation}
+                    biomeTintEnabled={biomeTintEnabled}
+                    zoomFactor={modalZoom}
+                    canvasResolution={560}
+                    className="h-[420px] w-[420px] pointer-events-none pixelated-canvas color-critical"
+                    onModelResolved={setModelInfo}
+                  />
+                </div>
+              ) : (
+                <div
+                  aria-label="확대 6x6 타일링 미리보기"
+                  className="alpha-checkerboard h-[384px] w-[384px] border border-[#333a45] pixelated-canvas color-critical"
+                  style={{
+                    backgroundImage: `url("${previewUrl}")`,
+                    backgroundSize: isAnimatedStrip ? "64px auto" : "64px 64px",
+                    backgroundPosition: "top left",
+                    backgroundRepeat: "repeat",
+                  }}
+                />
+              )}
+
+              {mode === "3d" && (
+                <div className="absolute right-3 bottom-3 flex items-center border border-[#333a45] bg-[#181b21]/95">
+                  <button
+                    type="button"
+                    aria-label="미리보기 축소"
+                    onClick={() =>
+                      setModalZoom((prev) =>
+                        Math.max(0.6, Math.round((prev / 1.15) * 100) / 100)
+                      )
+                    }
+                    className="p-1.5 text-slate-300 hover:bg-[#222730]"
+                  >
+                    <ZoomOut className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <span className="min-w-12 text-center font-mono text-xs text-slate-200">
+                    {Math.round(modalZoom * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="미리보기 확대"
+                    onClick={() =>
+                      setModalZoom((prev) =>
+                        Math.min(2.2, Math.round(prev * 1.15 * 100) / 100)
+                      )
+                    }
+                    className="p-1.5 text-slate-300 hover:bg-[#222730]"
+                  >
+                    <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalZoom(1);
+                      setRotationState({ path: selectedPath, value: defaultRotation });
+                    }}
+                    title="각도 및 배율 초기화"
+                    aria-label="각도 및 배율 초기화"
+                    className="border-l border-[#333a45] p-1.5 text-slate-300 hover:bg-[#222730]"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between border-t border-[#333a45] px-4 py-2 font-mono text-[11px] text-slate-400">
+              <span>
+                {selectedPath} ({canvasSize.width}×{canvasSize.height})
+              </span>
+              <span>드래그: 360° 회전 · 휠: 확대/축소 · Esc: 닫기</span>
+            </div>
+          </div>
+        )}
+      </dialog>
     </section>
   );
 }

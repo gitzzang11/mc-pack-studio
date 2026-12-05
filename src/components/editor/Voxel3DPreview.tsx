@@ -23,6 +23,9 @@ interface Voxel3DPreviewProps {
   wearableInfo: WearableInfo | null;
   rotation: { x: number; y: number };
   biomeTintEnabled: boolean;
+  zoomFactor?: number;
+  canvasResolution?: number;
+  className?: string;
   onModelResolved?: (info: { modelName: string; hasBiomeTint: boolean }) => void;
 }
 
@@ -302,11 +305,15 @@ export function Voxel3DPreview({
   wearableInfo,
   rotation,
   biomeTintEnabled,
+  zoomFactor = 1,
+  canvasResolution = 240,
+  className,
   onModelResolved,
 }: Voxel3DPreviewProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rotationRef = useRef(rotation);
   const biomeTintRef = useRef(biomeTintEnabled);
+  const zoomFactorRef = useRef(zoomFactor);
   const renderSceneRef = useRef<(() => void) | null>(null);
   const onModelResolvedRef = useRef(onModelResolved);
 
@@ -318,6 +325,11 @@ export function Voxel3DPreview({
     biomeTintRef.current = biomeTintEnabled;
     renderSceneRef.current?.();
   }, [biomeTintEnabled]);
+
+  useEffect(() => {
+    zoomFactorRef.current = zoomFactor;
+    renderSceneRef.current?.();
+  }, [zoomFactor]);
 
   useEffect(() => {
     rotationRef.current = rotation;
@@ -398,7 +410,7 @@ export function Voxel3DPreview({
         const mvp = createMvpMatrix(
           rotationRef.current.x,
           rotationRef.current.y,
-          distance
+          distance / Math.max(0.5, Math.min(2.5, zoomFactorRef.current))
         );
         gl.uniformMatrix4fv(matrixLoc, false, mvp);
         gl.uniform1i(samplerLoc, 0);
@@ -478,7 +490,7 @@ export function Voxel3DPreview({
           const mvp = createMvpMatrix(
             rotationRef.current.x,
             rotationRef.current.y,
-            2.35
+            2.35 / Math.max(0.5, Math.min(2.5, zoomFactorRef.current))
           );
           gl.uniformMatrix4fv(matrixLoc, false, mvp);
           gl.drawArrays(gl.TRIANGLES, 0, mesh.vertexCount);
@@ -548,6 +560,7 @@ export function Voxel3DPreview({
       if (programToDispose) gl.deleteProgram(programToDispose);
     };
   }, [
+    canvasResolution,
     kind,
     livePreviewUrl,
     modifiedTextures,
@@ -559,8 +572,8 @@ export function Voxel3DPreview({
   return (
     <canvas
       ref={canvasRef}
-      width={240}
-      height={240}
+      width={canvasResolution}
+      height={canvasResolution}
       aria-label={
         kind === "equipped"
           ? "인게임 방어구 착용 3D 미리보기"
@@ -570,7 +583,10 @@ export function Voxel3DPreview({
               ? "인게임 3D 아이템 미리보기"
               : "인게임 3D 블록 모델 미리보기"
       }
-      className="h-32 w-32 pointer-events-none pixelated-canvas color-critical"
+      className={
+        className ??
+        "h-32 w-32 pointer-events-none pixelated-canvas color-critical"
+      }
     />
   );
 }
