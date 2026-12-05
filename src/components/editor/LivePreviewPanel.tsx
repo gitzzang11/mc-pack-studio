@@ -383,7 +383,9 @@ export function LivePreviewPanel({
         ) : (
           <div
             aria-label="3x3 타일링 미리보기"
-            className="alpha-checkerboard h-24 w-24 border border-[#333a45] pixelated-canvas color-critical"
+            className={`alpha-checkerboard h-24 w-24 border border-[#333a45] color-critical ${
+              canvasSize.width < 128 ? "pixelated-canvas" : ""
+            }`}
             style={{
               backgroundImage: `url("${previewUrl}")`,
               backgroundSize: isAnimatedStrip ? "32px auto" : "32px 32px",

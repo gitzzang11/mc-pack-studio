@@ -184,9 +184,10 @@ function renderFlattenedCanvasFromStack(
   const out = target ?? document.createElement("canvas");
   out.width = Math.max(1, stack.width);
   out.height = Math.max(1, stack.height);
+  // 128px 이상(HD 리소스팩)에서는 스마트 레이어의 부드러운 고해상도 보간(transform.smooth)을 유지
   compositeLayersToCanvas(stack.layers, out, {
     includeSmart: true,
-    forcePixelated: true,
+    forcePixelated: stack.width < 128,
   });
   return out;
 }
@@ -1274,7 +1275,8 @@ export function usePixelEditor({
       const rCtx = rasterCanvas.getContext("2d", { willReadFrequently: true });
       if (!rCtx) return;
 
-      // 핵심: 픽셀화 적용 시 현재 캔버스 크기(예: 16x16)와 imageSmoothingEnabled = false 적용
+      // 16~64px은 도트 픽셀화(imageSmoothingEnabled=false), 128px 이상 HD는 레이어의 부드러운 보간 설정 유지
+      const forcePixelate = stack.width < 128;
       renderSmartImageLayerToCtx(
         rCtx,
         stack.width,
@@ -1282,12 +1284,12 @@ export function usePixelEditor({
         target.sourceImage,
         target.transform,
         target.opacity,
-        true
+        forcePixelate
       );
 
       stack.layers[idx] = {
         id: target.id,
-        name: `${target.name} (픽셀화)`,
+        name: `${target.name} (${forcePixelate ? "픽셀화" : "병합"})`,
         kind: "raster",
         visible: target.visible,
         opacity: 1,
@@ -1301,7 +1303,9 @@ export function usePixelEditor({
 
       await commitCurrentChange(selectedPath);
       onSuccess?.(
-        `원본 이미지 레이어가 현재 해상도(${stack.width}×${stack.height}) 도트 픽셀로 병합 적용되었습니다.`
+        forcePixelate
+          ? `원본 이미지 레이어가 현재 해상도(${stack.width}×${stack.height}) 도트 픽셀로 병합 적용되었습니다.`
+          : `원본 이미지 레이어가 고해상도(${stack.width}×${stack.height}) 화질을 유지한 채 병합 적용되었습니다.`
       );
     },
     [
@@ -1332,7 +1336,7 @@ export function usePixelEditor({
       mergedCanvas.height = stack.height;
       compositeLayersToCanvas([lower, upper], mergedCanvas, {
         includeSmart: true,
-        forcePixelated: true,
+        forcePixelated: stack.width < 128,
       });
 
       stack.layers.splice(idx - 1, 2, {

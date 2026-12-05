@@ -84,7 +84,7 @@ function SmartLayerCanvas({
         1,
         Math.min(naturalHeight - sy, Math.round(effCrop.height))
       );
-      const maxBuf = 1024;
+      const maxBuf = 2048;
       const bufScale = Math.max(sw, sh) > maxBuf ? maxBuf / Math.max(sw, sh) : 1;
       const bw = Math.max(1, Math.round(sw * bufScale));
       const bh = Math.max(1, Math.round(sh * bufScale));
@@ -932,7 +932,8 @@ export function PixelCanvasArea({
                   height: `${canvasSize.height}px`,
                   transform: `scale(${zoom})`,
                   transformOrigin: "top left",
-                  imageRendering: "pixelated",
+                  imageRendering:
+                    zoom >= 1 || canvasSize.width < 128 ? "pixelated" : "auto",
                   touchAction: "none",
                   cursor:
                     activeTool === "picker" || activeTool === "fill"

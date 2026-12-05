@@ -172,15 +172,24 @@ function createMvpMatrix(
   return multiplyMat4(proj, multiplyMat4(trans, multiplyMat4(rotX, rotY)));
 }
 
-function uploadNearestTexture(
+function uploadTextureForPreview(
   gl: WebGLRenderingContext,
   img: HTMLImageElement
 ): WebGLTexture {
   const tex = gl.createTexture();
   if (!tex) throw new Error("WebGL 텍스처 생성 실패");
+  const isHd = (img.naturalWidth || img.width) >= 128 || (img.naturalHeight || img.height) >= 128;
   gl.bindTexture(gl.TEXTURE_2D, tex);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(
+    gl.TEXTURE_2D,
+    gl.TEXTURE_MIN_FILTER,
+    isHd ? gl.LINEAR : gl.NEAREST
+  );
+  gl.texParameteri(
+    gl.TEXTURE_2D,
+    gl.TEXTURE_MAG_FILTER,
+    isHd ? gl.LINEAR : gl.NEAREST
+  );
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
@@ -362,7 +371,7 @@ export function Voxel3DPreview({
 
       const glTextures = new Map<string, WebGLTexture>();
       for (const [path, img] of texturesMap.entries()) {
-        const tex = uploadNearestTexture(gl, img);
+        const tex = uploadTextureForPreview(gl, img);
         texturesToDispose.push(tex);
         glTextures.set(path, tex);
       }
@@ -460,6 +469,54 @@ export function Voxel3DPreview({
           img.src = livePreviewUrl;
         });
         if (cancelled) return;
+
+        const itemW = img.naturalWidth || img.width || 16;
+        const itemH = img.naturalHeight || img.height || 16;
+        if (itemW >= 128 || itemH >= 128) {
+          const texMap = new Map<string, HTMLImageElement>([
+            [selectedPath, img],
+          ]);
+          const maxV = itemH >= itemW * 2 ? itemW / itemH : 1;
+          const depth = 0.03;
+          const hdQuads: ResolvedModelQuad[] = [
+            {
+              corners: [
+                [-0.5, 0.5, depth],
+                [-0.5, -0.5, depth],
+                [0.5, -0.5, depth],
+                [0.5, 0.5, depth],
+              ],
+              uvs: [
+                [0, 0],
+                [0, maxV],
+                [1, maxV],
+                [1, 0],
+              ],
+              texturePath: selectedPath,
+              shade: 1.0,
+              tint: null,
+            },
+            {
+              corners: [
+                [0.5, 0.5, -depth],
+                [0.5, -0.5, -depth],
+                [-0.5, -0.5, -depth],
+                [-0.5, 0.5, -depth],
+              ],
+              uvs: [
+                [0, 0],
+                [0, maxV],
+                [1, maxV],
+                [1, 0],
+              ],
+              texturePath: selectedPath,
+              shade: 0.85,
+              tint: null,
+            },
+          ];
+          setupTexturedQuads(hdQuads, texMap, 2.35);
+          return;
+        }
 
         const mesh = buildExtrudedItemMesh(img);
         const program = compileProgram(gl, ITEM_VERT_SHADER, ITEM_FRAG_SHADER);
