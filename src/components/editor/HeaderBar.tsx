@@ -9,6 +9,7 @@ import {
   Undo2,
 } from "lucide-react";
 import { BrandLogo } from "@/components/editor/BrandLogo";
+import { MINECRAFT_PACK_VERSIONS } from "@/lib/pack-versions";
 import type { ResourcePackMeta } from "@/types/editor";
 
 interface HeaderBarProps {
@@ -19,6 +20,7 @@ interface HeaderBarProps {
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
+  onChangePackFormat: (nextFormat: number) => void;
   onOpenSettings: () => void;
   onTriggerUpload: () => void;
   onExportZip: () => void;
@@ -32,10 +34,15 @@ export const HeaderBar = memo(function HeaderBar({
   canRedo,
   onUndo,
   onRedo,
+  onChangePackFormat,
   onOpenSettings,
   onTriggerUpload,
   onExportZip,
 }: HeaderBarProps) {
+  const activeFormat = packMeta?.packFormat ?? 46;
+  const hasCustomFormat = !MINECRAFT_PACK_VERSIONS.some(
+    (v) => v.format === activeFormat
+  );
   return (
     <header className="flex h-14 shrink-0 items-center justify-between border-b-2 border-[#333a45] bg-[#181b21] px-4 select-none">
       {/* Left: Brand & Loaded Pack Info */}
@@ -90,10 +97,39 @@ export const HeaderBar = memo(function HeaderBar({
       {/* Right: Settings, Upload & Export Actions */}
       <div className="flex items-center gap-2">
         {modifiedCount > 0 && (
-          <span className="hidden lg:inline-flex items-center gap-1.5 border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 font-mono text-xs text-amber-300">
+          <span className="hidden xl:inline-flex items-center gap-1.5 border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 font-mono text-xs text-amber-300">
             수정됨 {modifiedCount}개
           </span>
         )}
+
+        <div className="flex items-center gap-1.5">
+          <label
+            htmlFor="header-mc-version"
+            className="hidden lg:inline text-[11px] font-semibold text-slate-400 whitespace-nowrap"
+          >
+            대상 버전
+          </label>
+          <select
+            id="header-mc-version"
+            aria-label="내보낼 마인크래프트 버전 선택 (pack.mcmeta pack_format)"
+            disabled={!packMeta}
+            value={activeFormat}
+            onChange={(event) => onChangePackFormat(Number(event.target.value))}
+            title="선택한 마인크래프트 버전에 맞춰 ZIP 내보내기 시 pack.mcmeta의 pack_format을 자동 변환합니다"
+            className="mc-button bg-[#222730] px-2 py-1.5 font-mono text-xs text-emerald-300 hover:bg-[#2c3340] disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#22c55e]"
+          >
+            {MINECRAFT_PACK_VERSIONS.map((preset) => (
+              <option key={preset.format} value={preset.format}>
+                MC {preset.label}
+              </option>
+            ))}
+            {hasCustomFormat && (
+              <option value={activeFormat}>
+                사용자 지정 (format {activeFormat})
+              </option>
+            )}
+          </select>
+        </div>
 
         <button
           type="button"

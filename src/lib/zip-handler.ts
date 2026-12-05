@@ -282,12 +282,21 @@ export function buildEditedZipFileName(originalFileName: string): string {
 }
 
 /**
- * 수정된 텍스처(Blob)를 기존 JSZip 구조에 덮어씌워 새 .zip Blob으로 압축합니다.
+ * 수정된 텍스처(Blob) 및 선택된 pack.mcmeta 설정을 기존 JSZip 구조에 반영해 새 .zip Blob으로 압축합니다.
  */
 export async function exportResourcePackZip(
   zipInstance: JSZip,
-  modifiedTextures: Map<string, Blob>
+  modifiedTextures: Map<string, Blob>,
+  mcmetaOptions?: { packFormat?: number; description?: string }
 ): Promise<Blob> {
+  if (mcmetaOptions?.packFormat !== undefined) {
+    await updatePackMcmetaInZip(
+      zipInstance,
+      mcmetaOptions.packFormat,
+      mcmetaOptions.description ?? ""
+    );
+  }
+
   for (const [path, blob] of modifiedTextures.entries()) {
     zipInstance.file(path, blob);
   }

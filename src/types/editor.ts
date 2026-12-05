@@ -41,6 +41,43 @@ export interface CropRect {
 
 export type CropAspectMode = "free" | "1:1" | "2:1";
 
+export type LayerKind = "raster" | "smart-image";
+
+export interface SmartImageTransform {
+  offsetX: number;
+  offsetY: number;
+  scale: number;
+  rotation: number;
+  crop: CropRect;
+  smooth: boolean;
+}
+
+export interface EditorLayer {
+  id: string;
+  name: string;
+  kind: LayerKind;
+  visible: boolean;
+  opacity: number;
+  canvas?: HTMLCanvasElement;
+  sourceImage?: HTMLImageElement;
+  sourceUrl?: string;
+  naturalWidth?: number;
+  naturalHeight?: number;
+  transform?: SmartImageTransform;
+}
+
+export interface LayerMeta {
+  id: string;
+  name: string;
+  kind: LayerKind;
+  visible: boolean;
+  opacity: number;
+  naturalWidth?: number;
+  naturalHeight?: number;
+  sourceUrl?: string;
+  transform?: SmartImageTransform;
+}
+
 export type PackFilter = "all" | "block" | "item" | "other" | "modified";
 
 export type SidebarBrowseMode = "category" | "tree";

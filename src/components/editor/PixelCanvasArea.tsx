@@ -25,8 +25,119 @@ import {
   type CropRect,
   type EditorTool,
   type ImageAdjustments,
+  type LayerMeta,
   type NetFaceSlot,
 } from "@/types/editor";
+
+interface SmartLayerCanvasProps {
+  sourceUrl: string;
+  crop: CropRect;
+  smooth: boolean;
+  naturalWidth: number;
+  naturalHeight: number;
+  areaW: number;
+  areaH: number;
+  offsetX: number;
+  offsetY: number;
+  scale: number;
+  rotation: number;
+  opacity: number;
+  showFullUncropped?: boolean;
+}
+
+function SmartLayerCanvas({
+  sourceUrl,
+  crop,
+  smooth,
+  naturalWidth,
+  naturalHeight,
+  areaW,
+  areaH,
+  offsetX,
+  offsetY,
+  scale,
+  rotation,
+  opacity,
+  showFullUncropped = false,
+}: SmartLayerCanvasProps) {
+  const canvasElRef = useRef<HTMLCanvasElement | null>(null);
+
+  const effCrop = showFullUncropped
+    ? { x: 0, y: 0, width: naturalWidth, height: naturalHeight }
+    : crop;
+
+  useEffect(() => {
+    let cancelled = false;
+    const target = canvasElRef.current;
+    if (!target) return;
+
+    const img = new Image();
+    img.onload = () => {
+      if (cancelled || !canvasElRef.current) return;
+      const sx = Math.max(0, Math.min(naturalWidth - 1, Math.round(effCrop.x)));
+      const sy = Math.max(0, Math.min(naturalHeight - 1, Math.round(effCrop.y)));
+      const sw = Math.max(
+        1,
+        Math.min(naturalWidth - sx, Math.round(effCrop.width))
+      );
+      const sh = Math.max(
+        1,
+        Math.min(naturalHeight - sy, Math.round(effCrop.height))
+      );
+      const maxBuf = 768;
+      const bufScale = Math.max(sw, sh) > maxBuf ? maxBuf / Math.max(sw, sh) : 1;
+      const bw = Math.max(1, Math.round(sw * bufScale));
+      const bh = Math.max(1, Math.round(sh * bufScale));
+
+      target.width = bw;
+      target.height = bh;
+      const ctx = target.getContext("2d");
+      if (!ctx) return;
+      ctx.imageSmoothingEnabled = smooth;
+      if (smooth) ctx.imageSmoothingQuality = "high";
+      ctx.clearRect(0, 0, bw, bh);
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, bw, bh);
+    };
+    img.src = sourceUrl;
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    effCrop.height,
+    effCrop.width,
+    effCrop.x,
+    effCrop.y,
+    naturalHeight,
+    naturalWidth,
+    smooth,
+    sourceUrl,
+  ]);
+
+  const sw = Math.max(1, effCrop.width);
+  const sh = Math.max(1, effCrop.height);
+  const fitScale = Math.min(areaW / sw, areaH / sh);
+  const dispW = Math.max(2, sw * fitScale * (showFullUncropped ? 1 : scale));
+  const dispH = Math.max(2, sh * fitScale * (showFullUncropped ? 1 : scale));
+
+  return (
+    <canvas
+      ref={canvasElRef}
+      style={{
+        left: showFullUncropped ? "50%" : `${50 + offsetX}%`,
+        top: showFullUncropped ? "50%" : `${50 + offsetY}%`,
+        width: `${dispW}px`,
+        height: `${dispH}px`,
+        transform: `translate(-50%, -50%) rotate(${
+          showFullUncropped ? 0 : rotation
+        }deg)`,
+        opacity,
+        imageRendering: smooth ? "auto" : "pixelated",
+      }}
+      className="pointer-events-none absolute color-critical"
+    />
+  );
+}
 
 interface PixelCanvasAreaProps {
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
@@ -46,6 +157,8 @@ interface PixelCanvasAreaProps {
   } | null;
   isLoadingTexture: boolean;
   canvasSize: { width: number; height: number };
+  layers?: LayerMeta[];
+  activeLayerId?: string | null;
   freeTransform?: ImageAdjustments | null;
   cropRect?: CropRect | null;
   onViewModeChange: (mode: CanvasViewMode) => void;
@@ -55,6 +168,7 @@ interface PixelCanvasAreaProps {
   onFreeTransformChange?: (next: ImageAdjustments) => void;
   onApplyFreeTransform?: () => void;
   onCancelFreeTransform?: () => void;
+  onRasterizeActiveLayer?: () => void;
   onCropRectChange?: (next: CropRect) => void;
   onApplyCrop?: (mode: "trim" | "mask") => void;
   onCancelCrop?: () => void;
@@ -91,6 +205,8 @@ export function PixelCanvasArea({
   sheetGuide = null,
   isLoadingTexture,
   canvasSize,
+  layers = [],
+  activeLayerId = null,
   freeTransform = null,
   cropRect = null,
   onViewModeChange,
@@ -100,6 +216,7 @@ export function PixelCanvasArea({
   onFreeTransformChange,
   onApplyFreeTransform,
   onCancelFreeTransform,
+  onRasterizeActiveLayer,
   onCropRectChange,
   onApplyCrop,
   onCancelCrop,
@@ -130,6 +247,8 @@ export function PixelCanvasArea({
     startY: number;
     maxW: number;
     maxH: number;
+    scaleX: number;
+    scaleY: number;
     origin: CropRect;
   } | null>(null);
 
@@ -454,27 +573,82 @@ export function PixelCanvasArea({
     transformDragRef.current = null;
   };
 
+  const activeLayer = layers.find((l) => l.id === activeLayerId) ?? null;
+  const activeSmartLayer =
+    activeLayer?.kind === "smart-image" ? activeLayer : null;
+  const visibleSmartLayers = layers.filter(
+    (l) => l.visible && l.kind === "smart-image" && l.sourceUrl && l.transform
+  );
+
   const cropTargetMeta = (() => {
     if (!cropRect || !selectedPath) return null;
     if (viewMode === "net") {
       const slot = netSlots.find((s) => s.path === selectedPath);
       if (!slot) return null;
+      const areaPxW = netFaceSize.width * zoom;
+      const areaPxH = netFaceSize.height * zoom;
+      if (activeSmartLayer?.naturalWidth && activeSmartLayer.naturalHeight) {
+        const natW = activeSmartLayer.naturalWidth;
+        const natH = activeSmartLayer.naturalHeight;
+        const fitScale = Math.min(areaPxW / natW, areaPxH / natH);
+        const dispW = natW * fitScale;
+        const dispH = natH * fitScale;
+        return {
+          isSmartCrop: true,
+          offsetX:
+            slot.col * netFaceSize.width * zoom + (areaPxW - dispW) / 2,
+          offsetY:
+            slot.row * netFaceSize.height * zoom + (areaPxH - dispH) / 2,
+          maxW: natW,
+          maxH: natH,
+          areaPxW: dispW,
+          areaPxH: dispH,
+          scaleX: dispW / natW,
+          scaleY: dispH / natH,
+        };
+      }
       return {
+        isSmartCrop: false,
         offsetX: slot.col * netFaceSize.width * zoom,
         offsetY: slot.row * netFaceSize.height * zoom,
         maxW: netFaceSize.width,
         maxH: netFaceSize.height,
-        areaPxW: netFaceSize.width * zoom,
-        areaPxH: netFaceSize.height * zoom,
+        areaPxW,
+        areaPxH,
+        scaleX: zoom,
+        scaleY: zoom,
       };
     }
+
+    if (activeSmartLayer?.naturalWidth && activeSmartLayer.naturalHeight) {
+      const natW = activeSmartLayer.naturalWidth;
+      const natH = activeSmartLayer.naturalHeight;
+      const fitScale = Math.min(displayWidth / natW, displayHeight / natH);
+      const dispW = natW * fitScale;
+      const dispH = natH * fitScale;
+      return {
+        isSmartCrop: true,
+        offsetX: (displayWidth - dispW) / 2,
+        offsetY: (displayHeight - dispH) / 2,
+        maxW: natW,
+        maxH: natH,
+        areaPxW: dispW,
+        areaPxH: dispH,
+        scaleX: dispW / natW,
+        scaleY: dispH / natH,
+      };
+    }
+
     return {
+      isSmartCrop: false,
       offsetX: 0,
       offsetY: 0,
       maxW: canvasSize.width,
       maxH: canvasSize.height,
       areaPxW: displayWidth,
       areaPxH: displayHeight,
+      scaleX: zoom,
+      scaleY: zoom,
     };
   })();
 
@@ -520,6 +694,8 @@ export function PixelCanvasArea({
       startY: event.clientY,
       maxW: cropTargetMeta.maxW,
       maxH: cropTargetMeta.maxH,
+      scaleX: cropTargetMeta.scaleX,
+      scaleY: cropTargetMeta.scaleY,
       origin: { ...cropRect },
     };
   };
@@ -529,8 +705,8 @@ export function PixelCanvasArea({
     if (!drag || !onCropRectChange) return;
     event.stopPropagation();
 
-    const dx = Math.round((event.clientX - drag.startX) / zoom);
-    const dy = Math.round((event.clientY - drag.startY) / zoom);
+    const dx = Math.round((event.clientX - drag.startX) / drag.scaleX);
+    const dy = Math.round((event.clientY - drag.startY) / drag.scaleY);
     const { maxW, maxH, origin } = drag;
 
     if (drag.handle === "move") {
@@ -769,6 +945,76 @@ export function PixelCanvasArea({
               >
                 {selectedPath} ({canvasSize.width}×{canvasSize.height}) 픽셀 텍스처
               </canvas>
+
+              {/* Non-Destructive High-Res Smart Image Layers Overlay */}
+              {visibleSmartLayers.length > 0 && (
+                <div
+                  aria-label="비파괴 원본 이미지 레이어"
+                  className="pointer-events-none absolute inset-0 overflow-hidden"
+                >
+                  {viewMode === "net"
+                    ? (() => {
+                        const slot = netSlots.find((s) => s.path === selectedPath);
+                        if (!slot) return null;
+                        const slotW = netFaceSize.width * zoom;
+                        const slotH = netFaceSize.height * zoom;
+                        return (
+                          <div
+                            className="absolute overflow-hidden"
+                            style={{
+                              left: `${slot.col * slotW}px`,
+                              top: `${slot.row * slotH}px`,
+                              width: `${slotW}px`,
+                              height: `${slotH}px`,
+                            }}
+                          >
+                            {visibleSmartLayers.map((layer) => (
+                              <SmartLayerCanvas
+                                key={layer.id}
+                                sourceUrl={layer.sourceUrl!}
+                                crop={layer.transform!.crop}
+                                smooth={layer.transform!.smooth}
+                                naturalWidth={layer.naturalWidth || 16}
+                                naturalHeight={layer.naturalHeight || 16}
+                                areaW={slotW}
+                                areaH={slotH}
+                                offsetX={layer.transform!.offsetX}
+                                offsetY={layer.transform!.offsetY}
+                                scale={layer.transform!.scale}
+                                rotation={layer.transform!.rotation}
+                                opacity={layer.opacity}
+                                showFullUncropped={Boolean(
+                                  cropTargetMeta?.isSmartCrop &&
+                                    layer.id === activeLayerId
+                                )}
+                              />
+                            ))}
+                          </div>
+                        );
+                      })()
+                    : visibleSmartLayers.map((layer) => (
+                        <SmartLayerCanvas
+                          key={layer.id}
+                          sourceUrl={layer.sourceUrl!}
+                          crop={layer.transform!.crop}
+                          smooth={layer.transform!.smooth}
+                          naturalWidth={layer.naturalWidth || 16}
+                          naturalHeight={layer.naturalHeight || 16}
+                          areaW={displayWidth}
+                          areaH={displayHeight}
+                          offsetX={layer.transform!.offsetX}
+                          offsetY={layer.transform!.offsetY}
+                          scale={layer.transform!.scale}
+                          rotation={layer.transform!.rotation}
+                          opacity={layer.opacity}
+                          showFullUncropped={Boolean(
+                            cropTargetMeta?.isSmartCrop &&
+                              layer.id === activeLayerId
+                          )}
+                        />
+                      ))}
+                </div>
+              )}
 
               {/* Crisp 1px Pixel Grid Overlay */}
               {showGrid && zoom >= 5 && (
@@ -1009,31 +1255,35 @@ export function PixelCanvasArea({
                   <div
                     aria-hidden="true"
                     className="absolute inset-x-0 top-0 bg-black/60"
-                    style={{ height: `${cropRect.y * zoom}px` }}
+                    style={{ height: `${cropRect.y * cropTargetMeta.scaleY}px` }}
                   />
                   <div
                     aria-hidden="true"
                     className="absolute inset-x-0 bottom-0 bg-black/60"
                     style={{
-                      top: `${(cropRect.y + cropRect.height) * zoom}px`,
+                      top: `${
+                        (cropRect.y + cropRect.height) * cropTargetMeta.scaleY
+                      }px`,
                     }}
                   />
                   <div
                     aria-hidden="true"
                     className="absolute left-0 bg-black/60"
                     style={{
-                      top: `${cropRect.y * zoom}px`,
-                      height: `${cropRect.height * zoom}px`,
-                      width: `${cropRect.x * zoom}px`,
+                      top: `${cropRect.y * cropTargetMeta.scaleY}px`,
+                      height: `${cropRect.height * cropTargetMeta.scaleY}px`,
+                      width: `${cropRect.x * cropTargetMeta.scaleX}px`,
                     }}
                   />
                   <div
                     aria-hidden="true"
                     className="absolute right-0 bg-black/60"
                     style={{
-                      top: `${cropRect.y * zoom}px`,
-                      height: `${cropRect.height * zoom}px`,
-                      left: `${(cropRect.x + cropRect.width) * zoom}px`,
+                      top: `${cropRect.y * cropTargetMeta.scaleY}px`,
+                      height: `${cropRect.height * cropTargetMeta.scaleY}px`,
+                      left: `${
+                        (cropRect.x + cropRect.width) * cropTargetMeta.scaleX
+                      }px`,
                     }}
                   />
 
@@ -1044,10 +1294,10 @@ export function PixelCanvasArea({
                     onPointerUp={endCropDrag}
                     onPointerCancel={endCropDrag}
                     style={{
-                      left: `${cropRect.x * zoom}px`,
-                      top: `${cropRect.y * zoom}px`,
-                      width: `${Math.max(4, cropRect.width * zoom)}px`,
-                      height: `${Math.max(4, cropRect.height * zoom)}px`,
+                      left: `${cropRect.x * cropTargetMeta.scaleX}px`,
+                      top: `${cropRect.y * cropTargetMeta.scaleY}px`,
+                      width: `${Math.max(4, cropRect.width * cropTargetMeta.scaleX)}px`,
+                      height: `${Math.max(4, cropRect.height * cropTargetMeta.scaleY)}px`,
                       touchAction: "none",
                     }}
                     className="pointer-events-auto absolute cursor-move border-2 border-[#38bdf8] select-none"
@@ -1189,6 +1439,17 @@ export function PixelCanvasArea({
                 <Check className="h-3 w-3" aria-hidden="true" />
                 <span>적용</span>
               </button>
+
+              {activeSmartLayer && onRasterizeActiveLayer && (
+                <button
+                  type="button"
+                  onClick={onRasterizeActiveLayer}
+                  title={`현재 캔버스 크기(${canvasSize.width}×${canvasSize.height})의 도트 픽셀로 병합합니다`}
+                  className="mc-button flex items-center gap-1 border-amber-400/60 bg-amber-500/20 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/30"
+                >
+                  <span>픽셀화 적용</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -1369,14 +1630,16 @@ export function PixelCanvasArea({
               >
                 전체 선택
               </button>
-              <button
-                type="button"
-                onClick={() => onApplyCrop?.("mask")}
-                title="캔버스 크기(시트 비율)는 유지하고 선택 영역 바깥만 투명으로 지웁니다"
-                className="mc-button bg-[#222730] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-[#2c3340]"
-              >
-                영역 외 지우기
-              </button>
+              {!cropTargetMeta.isSmartCrop && (
+                <button
+                  type="button"
+                  onClick={() => onApplyCrop?.("mask")}
+                  title="캔버스 크기(시트 비율)는 유지하고 선택 영역 바깥만 투명으로 지웁니다"
+                  className="mc-button bg-[#222730] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-[#2c3340]"
+                >
+                  영역 외 지우기
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onCancelCrop}
@@ -1388,11 +1651,15 @@ export function PixelCanvasArea({
               <button
                 type="button"
                 onClick={() => onApplyCrop?.("trim")}
-                title="선택한 사각형 크기 그대로 이미지를 자릅니다"
+                title={
+                  cropTargetMeta.isSmartCrop
+                    ? "원본 이미지 데이터를 유지한 채 표시 영역만 비파괴로 자릅니다"
+                    : "선택한 사각형 크기 그대로 이미지를 자릅니다"
+                }
                 className="mc-button flex items-center gap-1 border-[#22c55e] bg-[#16a34a] px-3 py-1 text-[11px] font-bold text-white hover:bg-[#22c55e]"
               >
                 <Check className="h-3 w-3" aria-hidden="true" />
-                <span>자르기 적용</span>
+                <span>{cropTargetMeta.isSmartCrop ? "비파괴 자르기" : "자르기 적용"}</span>
               </button>
             </div>
           </div>

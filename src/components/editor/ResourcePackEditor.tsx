@@ -382,6 +382,8 @@ export function ResourcePackEditor() {
     canvasSize,
     netFaceSize,
     netSlots,
+    layers,
+    activeLayerId,
     isLoadingTexture,
     canUndo,
     canRedo,
@@ -403,6 +405,15 @@ export function ResourcePackEditor() {
     updateCropRect,
     applyCrop,
     cancelCrop,
+    addLayer,
+    deleteLayer,
+    selectLayer,
+    toggleLayerVisibility,
+    moveLayer,
+    reorderLayer,
+    changeLayerOpacity,
+    rasterizeLayer,
+    mergeLayerDown,
     resetCurrentTexture,
     handlePointerDown,
     handlePointerMove,
@@ -538,6 +549,23 @@ export function ResourcePackEditor() {
     setSelectedPath(node.path);
   }, []);
 
+  const handleChangePackFormat = useCallback(
+    async (nextFormat: number) => {
+      if (!zipInstance || !packMeta) return;
+      const desc = packMeta.description ?? "";
+      await updatePackMcmetaInZip(zipInstance, nextFormat, desc);
+      setPackMeta({
+        ...packMeta,
+        packFormat: nextFormat,
+      });
+      setNotice({
+        tone: "info",
+        text: `대상 버전이 pack_format ${nextFormat}(으)로 변경되었습니다. 내보내기 시 pack.mcmeta에 자동 반영됩니다.`,
+      });
+    },
+    [packMeta, zipInstance]
+  );
+
   const handleSavePackSettings = async (
     nextFormat: number,
     nextDescription: string
@@ -564,7 +592,11 @@ export function ResourcePackEditor() {
     try {
       const zippedBlob = await exportResourcePackZip(
         zipInstance,
-        modifiedTextures
+        modifiedTextures,
+        {
+          packFormat: packMeta.packFormat,
+          description: packMeta.description,
+        }
       );
       const outputName = buildEditedZipFileName(packMeta.fileName);
       downloadZipBlob(zippedBlob, outputName);
@@ -695,6 +727,7 @@ export function ResourcePackEditor() {
         canRedo={canRedo}
         onUndo={handleUndoClick}
         onRedo={handleRedoClick}
+        onChangePackFormat={(fmt) => void handleChangePackFormat(fmt)}
         onOpenSettings={handleOpenSettings}
         onTriggerUpload={handleTriggerUpload}
         onExportZip={handleExportClick}
@@ -764,6 +797,8 @@ export function ResourcePackEditor() {
           sheetGuide={activeSheetGuide}
           isLoadingTexture={isLoadingTexture}
           canvasSize={canvasSize}
+          layers={layers}
+          activeLayerId={activeLayerId}
           freeTransform={freeTransform}
           cropRect={cropRect}
           onViewModeChange={setPreferredBlockView}
@@ -775,6 +810,11 @@ export function ResourcePackEditor() {
             void applyFreeTransform();
           }}
           onCancelFreeTransform={cancelFreeTransform}
+          onRasterizeActiveLayer={() => {
+            if (activeLayerId) {
+              void rasterizeLayer(activeLayerId);
+            }
+          }}
           onCropRectChange={updateCropRect}
           onApplyCrop={(mode) => {
             void applyCrop(mode);
@@ -802,6 +842,8 @@ export function ResourcePackEditor() {
           isSelectedModified={selectedPath ? modifiedPaths.has(selectedPath) : false}
           isFreeTransformActive={Boolean(freeTransform)}
           isCropActive={Boolean(cropRect)}
+          layers={layers}
+          activeLayerId={activeLayerId}
           onSelectTool={setActiveTool}
           onSelectBrushSize={setBrushSize}
           onPreviewColor={setActiveColor}
@@ -833,6 +875,23 @@ export function ResourcePackEditor() {
           onToggleCrop={() => {
             cancelFreeTransform();
             startCrop();
+          }}
+          onSelectLayer={(id) => {
+            cancelFreeTransform();
+            cancelCrop();
+            selectLayer(id);
+          }}
+          onAddLayer={addLayer}
+          onDeleteLayer={deleteLayer}
+          onToggleLayerVisibility={toggleLayerVisibility}
+          onMoveLayer={moveLayer}
+          onReorderLayer={reorderLayer}
+          onChangeLayerOpacity={changeLayerOpacity}
+          onRasterizeLayer={(id) => {
+            void rasterizeLayer(id);
+          }}
+          onMergeLayerDown={(id) => {
+            void mergeLayerDown(id);
           }}
           onResetTexture={handleResetTextureClick}
         />

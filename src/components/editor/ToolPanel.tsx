@@ -17,12 +17,14 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { ColorWheelPicker } from "@/components/editor/ColorWheelPicker";
+import { LayerPanel } from "@/components/editor/LayerPanel";
 import { LivePreviewPanel } from "@/components/editor/LivePreviewPanel";
 import { generateSimilarColors, MINECRAFT_PALETTE } from "@/lib/pixel-utils";
 import type {
   CanvasTransformMode,
   EditorTool,
   ImageImportMode,
+  LayerMeta,
 } from "@/types/editor";
 
 interface ToolPanelProps {
@@ -39,6 +41,8 @@ interface ToolPanelProps {
   isSelectedModified: boolean;
   isFreeTransformActive: boolean;
   isCropActive: boolean;
+  layers: LayerMeta[];
+  activeLayerId: string | null;
   onSelectTool: (tool: EditorTool) => void;
   onSelectBrushSize: (size: number) => void;
   onPreviewColor: (hex: string) => void;
@@ -50,6 +54,15 @@ interface ToolPanelProps {
   onOpenImageAdjust: () => void;
   onToggleFreeTransform: () => void;
   onToggleCrop: () => void;
+  onSelectLayer: (id: string) => void;
+  onAddLayer: () => void;
+  onDeleteLayer: (id: string) => void;
+  onToggleLayerVisibility: (id: string) => void;
+  onMoveLayer: (id: string, direction: "up" | "down") => void;
+  onReorderLayer: (fromId: string, toId: string) => void;
+  onChangeLayerOpacity: (id: string, opacity: number) => void;
+  onRasterizeLayer: (id: string) => void;
+  onMergeLayerDown: (id: string) => void;
   onResetTexture: () => void;
 }
 
@@ -122,6 +135,8 @@ export const ToolPanel = memo(function ToolPanel({
   isSelectedModified,
   isFreeTransformActive,
   isCropActive,
+  layers,
+  activeLayerId,
   onSelectTool,
   onSelectBrushSize,
   onPreviewColor,
@@ -133,6 +148,15 @@ export const ToolPanel = memo(function ToolPanel({
   onOpenImageAdjust,
   onToggleFreeTransform,
   onToggleCrop,
+  onSelectLayer,
+  onAddLayer,
+  onDeleteLayer,
+  onToggleLayerVisibility,
+  onMoveLayer,
+  onReorderLayer,
+  onChangeLayerOpacity,
+  onRasterizeLayer,
+  onMergeLayerDown,
   onResetTexture,
 }: ToolPanelProps) {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -541,6 +565,23 @@ export const ToolPanel = memo(function ToolPanel({
           })}
         </div>
       </section>
+
+      {/* Photoshop-style Layer Panel */}
+      <LayerPanel
+        layers={layers}
+        activeLayerId={activeLayerId}
+        canvasSize={canvasSize}
+        disabled={!selectedPath}
+        onSelectLayer={onSelectLayer}
+        onAddLayer={onAddLayer}
+        onDeleteLayer={onDeleteLayer}
+        onToggleVisibility={onToggleLayerVisibility}
+        onMoveLayer={onMoveLayer}
+        onReorderLayer={onReorderLayer}
+        onChangeOpacity={onChangeLayerOpacity}
+        onRasterizeLayer={onRasterizeLayer}
+        onMergeDown={onMergeLayerDown}
+      />
     </aside>
   );
 });

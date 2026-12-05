@@ -2,7 +2,9 @@ import type {
   CanvasTransformMode,
   CropRect,
   CursorPosition,
+  EditorLayer,
   ImageAdjustments,
+  SmartImageTransform,
 } from "@/types/editor";
 
 export const MINECRAFT_PALETTE: readonly string[] = [
@@ -635,4 +637,100 @@ export function cropCanvasPixels(
   nextCtx.clearRect(0, 0, rw, rh);
   nextCtx.drawImage(temp, rx, ry, rw, rh, 0, 0, rw, rh);
   return { width: rw, height: rh };
+}
+
+export function cloneCanvas(src: HTMLCanvasElement): HTMLCanvasElement {
+  const copy = document.createElement("canvas");
+  copy.width = Math.max(1, src.width);
+  copy.height = Math.max(1, src.height);
+  const ctx = copy.getContext("2d", { willReadFrequently: true });
+  if (ctx) {
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(src, 0, 0);
+  }
+  return copy;
+}
+
+/**
+ * 비파괴 이미지 레이어(Smart Image)를 대상 컨텍스트 크기에 맞게 변환/크롭해 그립니다.
+ */
+export function renderSmartImageLayerToCtx(
+  ctx: CanvasRenderingContext2D,
+  targetW: number,
+  targetH: number,
+  sourceImage: HTMLImageElement,
+  transform: SmartImageTransform,
+  opacity: number,
+  forcePixelated: boolean
+): void {
+  const natW = Math.max(1, sourceImage.naturalWidth || sourceImage.width || 1);
+  const natH = Math.max(1, sourceImage.naturalHeight || sourceImage.height || 1);
+  const sx = Math.max(0, Math.min(natW - 1, Math.round(transform.crop.x)));
+  const sy = Math.max(0, Math.min(natH - 1, Math.round(transform.crop.y)));
+  const sw = Math.max(1, Math.min(natW - sx, Math.round(transform.crop.width)));
+  const sh = Math.max(1, Math.min(natH - sy, Math.round(transform.crop.height)));
+
+  const fitScale = Math.min(targetW / sw, targetH / sh);
+  const drawW = Math.max(0.01, sw * fitScale);
+  const drawH = Math.max(0.01, sh * fitScale);
+  const dx = (transform.offsetX / 100) * targetW;
+  const dy = (transform.offsetY / 100) * targetH;
+
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, opacity));
+  ctx.imageSmoothingEnabled = forcePixelated ? false : transform.smooth;
+  if (!forcePixelated && transform.smooth) {
+    ctx.imageSmoothingQuality = "high";
+  }
+  ctx.translate(targetW / 2 + dx, targetH / 2 + dy);
+  if (transform.rotation !== 0) {
+    ctx.rotate((transform.rotation * Math.PI) / 180);
+  }
+  ctx.scale(transform.scale, transform.scale);
+  ctx.drawImage(sourceImage, sx, sy, sw, sh, -drawW / 2, -drawH / 2, drawW, drawH);
+  ctx.restore();
+}
+
+/**
+ * 다중 레이어(Raster + Smart Image)를 아래에서 위로 순서대로 대상 캔버스에 합성 렌더링
+ */
+export function compositeLayersToCanvas(
+  layers: readonly EditorLayer[],
+  target: HTMLCanvasElement,
+  options?: { includeSmart?: boolean; forcePixelated?: boolean }
+): void {
+  const ctx = target.getContext("2d", { willReadFrequently: true });
+  if (!ctx || target.width <= 0 || target.height <= 0) return;
+
+  const includeSmart = options?.includeSmart ?? true;
+  const forcePixelated = options?.forcePixelated ?? true;
+
+  ctx.clearRect(0, 0, target.width, target.height);
+
+  for (const layer of layers) {
+    if (!layer.visible || layer.opacity <= 0) continue;
+
+    if (layer.kind === "raster" && layer.canvas) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, layer.opacity));
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(layer.canvas, 0, 0, target.width, target.height);
+      ctx.restore();
+    } else if (
+      includeSmart &&
+      layer.kind === "smart-image" &&
+      layer.sourceImage &&
+      layer.transform
+    ) {
+      renderSmartImageLayerToCtx(
+        ctx,
+        target.width,
+        target.height,
+        layer.sourceImage,
+        layer.transform,
+        layer.opacity,
+        forcePixelated
+      );
+    }
+  }
 }

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
+import { MINECRAFT_PACK_VERSIONS } from "@/lib/pack-versions";
 
 interface PackSettingsDialogProps {
   isOpen: boolean;
@@ -11,16 +12,7 @@ interface PackSettingsDialogProps {
   onSave: (nextFormat: number, nextDescription: string) => void;
 }
 
-const PACK_FORMAT_PRESETS = [
-  { format: 46, label: "1.21.4 (format 46)" },
-  { format: 34, label: "1.21 – 1.21.1 (format 34)" },
-  { format: 22, label: "1.20.3 – 1.20.4 (format 22)" },
-  { format: 15, label: "1.20 – 1.20.1 (format 15)" },
-  { format: 13, label: "1.19.4 (format 13)" },
-  { format: 9, label: "1.19 – 1.19.2 (format 9)" },
-  { format: 8, label: "1.18 – 1.18.2 (format 8)" },
-  { format: 6, label: "1.16.2 – 1.16.5 (format 6)" },
-];
+const PACK_FORMAT_PRESETS = MINECRAFT_PACK_VERSIONS;
 
 export function PackSettingsDialog({
   isOpen,

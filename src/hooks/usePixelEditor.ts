@@ -5,12 +5,15 @@ import type JSZip from "jszip";
 import { resolveBlockFacePaths } from "@/lib/block-face-resolver";
 import {
   canvasToPngBlob,
+  cloneCanvas,
+  compositeLayersToCanvas,
   cropCanvasPixels,
   floodFillPixels,
   getLinePixels,
   loadImageFromBlob,
   paintBrushAtPixel,
   renderAdjustedImageToCanvas,
+  renderSmartImageLayerToCtx,
   resizeCanvasPixels,
   rgbaToHex,
   transformCanvasPixels,
@@ -21,23 +24,33 @@ import {
   type CanvasViewMode,
   type CropRect,
   type CursorPosition,
+  type EditorLayer,
   type EditorTool,
   type ImageAdjustments,
   type ImageImportMode,
+  type LayerMeta,
   type NetFaceSlot,
+  type SmartImageTransform,
 } from "@/types/editor";
 
 const MAX_HISTORY_STEPS = 50;
 
+interface LayerStackEntry {
+  width: number;
+  height: number;
+  layers: EditorLayer[];
+  activeId: string;
+}
+
 interface PathHistory {
-  stack: ImageData[];
+  stack: LayerStackEntry[];
   index: number;
 }
 
 interface NetTransactionChange {
   path: string;
-  before: ImageData;
-  after: ImageData;
+  before: LayerStackEntry;
+  after: LayerStackEntry;
 }
 
 interface NetHistory {
@@ -69,6 +82,81 @@ interface UsePixelEditorOptions {
   onError?: (message: string) => void;
 }
 
+function createLayerId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `layer-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function cloneEditorLayer(layer: EditorLayer): EditorLayer {
+  if (layer.kind === "raster") {
+    return {
+      ...layer,
+      canvas: layer.canvas ? cloneCanvas(layer.canvas) : undefined,
+    };
+  }
+  return {
+    ...layer,
+    transform: layer.transform
+      ? {
+          ...layer.transform,
+          crop: { ...layer.transform.crop },
+        }
+      : undefined,
+  };
+}
+
+function cloneLayerStackEntry(entry: LayerStackEntry): LayerStackEntry {
+  return {
+    width: entry.width,
+    height: entry.height,
+    activeId: entry.activeId,
+    layers: entry.layers.map(cloneEditorLayer),
+  };
+}
+
+function toLayerMetaList(layers: readonly EditorLayer[]): LayerMeta[] {
+  return layers.map((layer) => ({
+    id: layer.id,
+    name: layer.name,
+    kind: layer.kind,
+    visible: layer.visible,
+    opacity: layer.opacity,
+    naturalWidth: layer.naturalWidth,
+    naturalHeight: layer.naturalHeight,
+    sourceUrl: layer.sourceUrl,
+    transform: layer.transform
+      ? {
+          ...layer.transform,
+          crop: { ...layer.transform.crop },
+        }
+      : undefined,
+  }));
+}
+
+function createSingleLayerStackFromCanvas(
+  canvas: HTMLCanvasElement,
+  layerName = "배경 (시트)"
+): LayerStackEntry {
+  const id = createLayerId();
+  return {
+    width: Math.max(1, canvas.width),
+    height: Math.max(1, canvas.height),
+    activeId: id,
+    layers: [
+      {
+        id,
+        name: layerName,
+        kind: "raster",
+        visible: true,
+        opacity: 1,
+        canvas: cloneCanvas(canvas),
+      },
+    ],
+  };
+}
+
 function buildNetSlots(
   selectedPath: string,
   zipInstance: JSZip | null,
@@ -85,8 +173,22 @@ function buildNetSlots(
   ];
 }
 
-function cloneImageData(src: ImageData): ImageData {
-  return new ImageData(new Uint8ClampedArray(src.data), src.width, src.height);
+function isAnimatedStripDimensions(w: number, h: number): boolean {
+  return w > 0 && h >= w * 2 && h % w === 0;
+}
+
+function renderFlattenedCanvasFromStack(
+  stack: LayerStackEntry,
+  target?: HTMLCanvasElement
+): HTMLCanvasElement {
+  const out = target ?? document.createElement("canvas");
+  out.width = Math.max(1, stack.width);
+  out.height = Math.max(1, stack.height);
+  compositeLayersToCanvas(stack.layers, out, {
+    includeSmart: true,
+    forcePixelated: true,
+  });
+  return out;
 }
 
 export function usePixelEditor({
@@ -112,34 +214,29 @@ export function usePixelEditor({
     modifiedTexturesRef.current = modifiedTextures;
   }, [modifiedTextures]);
 
-  // 텍스처 경로별 영구 실행취소/다시실행 스택 (블록 전환 시에도 유지)
+  // 경로별 다중 레이어 스택 및 영구 실행취소/다시실행 스택
+  const layerStacksRef = useRef<Map<string, LayerStackEntry>>(new Map());
   const perPathHistoryRef = useRef<Map<string, PathHistory>>(new Map());
-  // 전개도(6면) 편집용 트랜잭션 히스토리 스택
   const netHistoryRef = useRef<Map<string, NetHistory>>(new Map());
+  const smartObjectUrlsRef = useRef<Set<string>>(new Set());
 
-  // 전개도 모드에서 각 고유 텍스처별 오프스크린 버퍼
-  const netBuffersRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  // 6면 전개도(Net) 상태 Refs
   const netSlotsRef = useRef<NetFaceSlot[]>([]);
+  const netBuffersRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const netFaceSizeRef = useRef<{ width: number; height: number }>({
     width: 16,
     height: 16,
   });
-  const netBeforeMapRef = useRef<Map<string, ImageData>>(new Map());
+  const netBeforeMapRef = useRef<Map<string, LayerStackEntry>>(new Map());
   const netTouchedPathsRef = useRef<Set<string>>(new Set());
   const netKeyRef = useRef<string>("");
 
   const isDrawingRef = useRef(false);
   const lastPixelRef = useRef<CursorPosition | null>(null);
   const hasDrawnRef = useRef(false);
+
   const freeTransformSourceRef = useRef<HTMLCanvasElement | null>(null);
-  const freeTransformBaseRef = useRef<HTMLCanvasElement | null>(null);
-  const freeTransformRestoreRef = useRef<{
-    width: number;
-    height: number;
-    imageData: ImageData;
-    netFaceW?: number;
-    netFaceH?: number;
-  } | null>(null);
+  const freeTransformSmartOriginRef = useRef<SmartImageTransform | null>(null);
   const freeTransformStateRef = useRef<ImageAdjustments | null>(null);
   const cropRectRef = useRef<CropRect | null>(null);
   const previewSyncTimerRef = useRef<number | null>(null);
@@ -147,6 +244,8 @@ export function usePixelEditor({
   const [canvasSize, setCanvasSize] = useState({ width: 16, height: 16 });
   const [netFaceSize, setNetFaceSize] = useState({ width: 16, height: 16 });
   const [netSlots, setNetSlots] = useState<NetFaceSlot[]>([]);
+  const [layers, setLayers] = useState<LayerMeta[]>([]);
+  const [activeLayerId, setActiveLayerId] = useState<string | null>(null);
   const [isLoadingTexture, setIsLoadingTexture] = useState(false);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
@@ -180,31 +279,62 @@ export function usePixelEditor({
 
   useEffect(() => {
     freeTransformSourceRef.current = null;
-    freeTransformBaseRef.current = null;
-    freeTransformRestoreRef.current = null;
+    freeTransformSmartOriginRef.current = null;
   }, [selectedPath, viewMode, zipInstance]);
 
-  // 새 리소스팩이 로드될 때만 히스토리 초기화
+  // 새 리소스팩이 로드되거나 언마운트될 때 스택/URL 정리
   useEffect(() => {
+    layerStacksRef.current.clear();
     perPathHistoryRef.current.clear();
     netHistoryRef.current.clear();
+    for (const url of smartObjectUrlsRef.current) {
+      URL.revokeObjectURL(url);
+    }
+    smartObjectUrlsRef.current.clear();
   }, [zipInstance]);
 
+  useEffect(() => {
+    const urls = smartObjectUrlsRef.current;
+    return () => {
+      for (const url of urls) {
+        URL.revokeObjectURL(url);
+      }
+      urls.clear();
+    };
+  }, []);
+
+  const syncLayerUiState = useCallback(
+    (path: string | null) => {
+      if (!path) {
+        setLayers([]);
+        setActiveLayerId(null);
+        return;
+      }
+      const entry = layerStacksRef.current.get(path);
+      if (!entry) {
+        setLayers([]);
+        setActiveLayerId(null);
+        return;
+      }
+      setLayers(toLayerMetaList(entry.layers));
+      setActiveLayerId(entry.activeId);
+    },
+    []
+  );
+
   const syncLivePreview = useCallback(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || canvas.width === 0 || canvas.height === 0) {
+    if (!selectedPath) {
       setLivePreviewUrl(null);
       return;
     }
-
-    if (viewMode === "net" && selectedPath) {
-      const activeBuffer = netBuffersRef.current.get(selectedPath);
-      setLivePreviewUrl(activeBuffer ? activeBuffer.toDataURL("image/png") : null);
+    const stack = layerStacksRef.current.get(selectedPath);
+    if (!stack || stack.width <= 0 || stack.height <= 0) {
+      setLivePreviewUrl(null);
       return;
     }
-
-    setLivePreviewUrl(canvas.toDataURL("image/png"));
-  }, [selectedPath, viewMode]);
+    const flat = renderFlattenedCanvasFromStack(stack);
+    setLivePreviewUrl(flat.toDataURL("image/png"));
+  }, [selectedPath]);
 
   const syncHistoryFlags = useCallback(() => {
     if (viewMode === "net") {
@@ -238,22 +368,25 @@ export function usePixelEditor({
     [onCanvasSizeChange]
   );
 
-  const pushPathHistorySnapshot = useCallback((path: string, snapshot: ImageData) => {
-    let entry = perPathHistoryRef.current.get(path);
-    if (!entry) {
-      entry = { stack: [cloneImageData(snapshot)], index: 0 };
-      perPathHistoryRef.current.set(path, entry);
-      return;
-    }
+  const pushPathHistorySnapshot = useCallback(
+    (path: string, entry: LayerStackEntry) => {
+      let ph = perPathHistoryRef.current.get(path);
+      if (!ph) {
+        ph = { stack: [cloneLayerStackEntry(entry)], index: 0 };
+        perPathHistoryRef.current.set(path, ph);
+        return;
+      }
 
-    const trimmed = entry.stack.slice(0, entry.index + 1);
-    trimmed.push(cloneImageData(snapshot));
-    if (trimmed.length > MAX_HISTORY_STEPS) {
-      trimmed.shift();
-    }
-    entry.stack = trimmed;
-    entry.index = trimmed.length - 1;
-  }, []);
+      const trimmed = ph.stack.slice(0, ph.index + 1);
+      trimmed.push(cloneLayerStackEntry(entry));
+      if (trimmed.length > MAX_HISTORY_STEPS) {
+        trimmed.shift();
+      }
+      ph.stack = trimmed;
+      ph.index = trimmed.length - 1;
+    },
+    []
+  );
 
   const blitAllSlotsToNetCanvas = useCallback((onlyPath?: string) => {
     const canvas = canvasRef.current;
@@ -271,11 +404,151 @@ export function usePixelEditor({
       const dx = slot.col * fw;
       const dy = slot.row * fh;
       const srcW = buf.width;
-      const srcH = buf.height > buf.width ? buf.width : buf.height;
+      const srcH = isAnimatedStripDimensions(buf.width, buf.height)
+        ? buf.width
+        : buf.height;
       ctx.clearRect(dx, dy, fw, fh);
       ctx.drawImage(buf, 0, 0, srcW, srcH, dx, dy, fw, fh);
     }
   }, []);
+
+  /** 현재 편집 뷰의 2D 캔버스(Raster만)와 전개도 버퍼(합성)를 최신 레이어 스택 기준으로 재렌더링 */
+  const renderStackToTargets = useCallback(
+    (path: string) => {
+      const stack = layerStacksRef.current.get(path);
+      if (!stack) return;
+
+      if (viewMode === "net") {
+        const buf = netBuffersRef.current.get(path);
+        if (buf) {
+          // 전개도 버퍼에는 Smart Image 제외 래스터 레이어를 먼저 채우고(고화질 스마트 레이어는 Stage 오버레이로 표시)
+          buf.width = stack.width;
+          buf.height = stack.height;
+          compositeLayersToCanvas(stack.layers, buf, {
+            includeSmart: false,
+          });
+        }
+        blitAllSlotsToNetCanvas(path);
+      } else if (path === selectedPath) {
+        const canvas = canvasRef.current;
+        if (canvas) {
+          if (canvas.width !== stack.width || canvas.height !== stack.height) {
+            canvas.width = stack.width;
+            canvas.height = stack.height;
+            updateDimensions(stack.width, stack.height);
+          }
+          compositeLayersToCanvas(stack.layers, canvas, {
+            includeSmart: false,
+          });
+        }
+      }
+
+      if (path === selectedPath) {
+        syncLayerUiState(path);
+      }
+    },
+    [blitAllSlotsToNetCanvas, selectedPath, syncLayerUiState, updateDimensions, viewMode]
+  );
+
+  const captureNetBeforeSnapshots = useCallback(() => {
+    netBeforeMapRef.current.clear();
+    netTouchedPathsRef.current.clear();
+    for (const [path] of netBuffersRef.current.entries()) {
+      const stack = layerStacksRef.current.get(path);
+      if (stack) {
+        netBeforeMapRef.current.set(path, cloneLayerStackEntry(stack));
+      }
+    }
+  }, []);
+
+  const commitNetTransaction = useCallback(async () => {
+    const touched = Array.from(netTouchedPathsRef.current);
+    netTouchedPathsRef.current.clear();
+    if (touched.length === 0) return;
+
+    const changes: NetTransactionChange[] = [];
+    const blobUpdates: { path: string; blob: Blob }[] = [];
+
+    for (const path of touched) {
+      const afterStack = layerStacksRef.current.get(path);
+      const beforeStack = netBeforeMapRef.current.get(path);
+      if (!afterStack || !beforeStack) continue;
+
+      changes.push({
+        path,
+        before: cloneLayerStackEntry(beforeStack),
+        after: cloneLayerStackEntry(afterStack),
+      });
+
+      pushPathHistorySnapshot(path, afterStack);
+      const flat = renderFlattenedCanvasFromStack(afterStack);
+      const blob = await canvasToPngBlob(flat);
+      blobUpdates.push({ path, blob });
+    }
+
+    if (changes.length > 0) {
+      const key = netKeyRef.current;
+      let nh = netHistoryRef.current.get(key);
+      if (!nh) {
+        nh = { stack: [], index: -1 };
+        netHistoryRef.current.set(key, nh);
+      }
+      const trimmed = nh.stack.slice(0, nh.index + 1);
+      trimmed.push(changes);
+      if (trimmed.length > MAX_HISTORY_STEPS) {
+        trimmed.shift();
+      }
+      nh.stack = trimmed;
+      nh.index = trimmed.length - 1;
+    }
+
+    syncHistoryFlags();
+    syncLivePreview();
+
+    if (blobUpdates.length > 0) {
+      onCommitTextures(blobUpdates);
+    }
+  }, [onCommitTextures, pushPathHistorySnapshot, syncHistoryFlags, syncLivePreview]);
+
+  const commitSingleSnapshot = useCallback(async () => {
+    if (!selectedPath) return;
+    const stack = layerStacksRef.current.get(selectedPath);
+    if (!stack) return;
+
+    pushPathHistorySnapshot(selectedPath, stack);
+    syncHistoryFlags();
+    syncLivePreview();
+
+    try {
+      const flat = renderFlattenedCanvasFromStack(stack);
+      const blob = await canvasToPngBlob(flat);
+      onCommitTextures([{ path: selectedPath, blob }]);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "텍스처 저장에 실패했습니다.";
+      onError?.(message);
+    }
+  }, [
+    onCommitTextures,
+    onError,
+    pushPathHistorySnapshot,
+    selectedPath,
+    syncHistoryFlags,
+    syncLivePreview,
+  ]);
+
+  const commitCurrentChange = useCallback(
+    async (touchedPath: string) => {
+      renderStackToTargets(touchedPath);
+      if (viewMode === "net") {
+        netTouchedPathsRef.current.add(touchedPath);
+        await commitNetTransaction();
+      } else {
+        await commitSingleSnapshot();
+      }
+    },
+    [commitNetTransaction, commitSingleSnapshot, renderStackToTargets, viewMode]
+  );
 
   // 선택된 텍스처 / 모드에 따라 단일 캔버스 또는 6면 전개도 캔버스 로드
   useEffect(() => {
@@ -286,6 +559,8 @@ export function usePixelEditor({
       setNetSlots([]);
       netSlotsRef.current = [];
       netBuffersRef.current.clear();
+      setLayers([]);
+      setActiveLayerId(null);
       setCanUndo(false);
       setCanRedo(false);
       setLivePreviewUrl(null);
@@ -295,50 +570,65 @@ export function usePixelEditor({
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return;
 
+    const loadPathStack = async (path: string): Promise<LayerStackEntry | null> => {
+      const existingStack = layerStacksRef.current.get(path);
+      if (existingStack) {
+        return existingStack;
+      }
+
+      const existingHistory = perPathHistoryRef.current.get(path);
+      if (existingHistory && existingHistory.stack.length > 0) {
+        const restored = cloneLayerStackEntry(
+          existingHistory.stack[existingHistory.index]
+        );
+        layerStacksRef.current.set(path, restored);
+        return restored;
+      }
+
+      const editedBlob = modifiedTexturesRef.current.get(path);
+      const sourceBlob = editedBlob ?? (await zipInstance.file(path)?.async("blob"));
+      if (!sourceBlob || cancelled) return null;
+
+      const img = await loadImageFromBlob(sourceBlob);
+      if (cancelled) return null;
+
+      const width = img.naturalWidth || 16;
+      const height = img.naturalHeight || 16;
+      const off = document.createElement("canvas");
+      off.width = width;
+      off.height = height;
+      const oCtx = off.getContext("2d", { willReadFrequently: true });
+      if (!oCtx) return null;
+      oCtx.imageSmoothingEnabled = false;
+      oCtx.clearRect(0, 0, width, height);
+      oCtx.drawImage(img, 0, 0);
+
+      const stack = createSingleLayerStackFromCanvas(off);
+      layerStacksRef.current.set(path, stack);
+      perPathHistoryRef.current.set(path, {
+        stack: [cloneLayerStackEntry(stack)],
+        index: 0,
+      });
+      return stack;
+    };
+
     const loadSingle = async () => {
       setIsLoadingTexture(true);
       try {
         setNetSlots([]);
         netSlotsRef.current = [];
 
-        const existingHistory = perPathHistoryRef.current.get(selectedPath);
-        if (existingHistory && existingHistory.stack.length > 0) {
-          const currentSnapshot = existingHistory.stack[existingHistory.index];
-          canvas.width = currentSnapshot.width;
-          canvas.height = currentSnapshot.height;
-          ctx.imageSmoothingEnabled = false;
-          ctx.putImageData(currentSnapshot, 0, 0);
-          updateDimensions(currentSnapshot.width, currentSnapshot.height);
-          syncHistoryFlags();
-          syncLivePreview();
-          return;
-        }
-
-        const editedBlob = modifiedTexturesRef.current.get(selectedPath);
-        const sourceBlob =
-          editedBlob ?? (await zipInstance.file(selectedPath)?.async("blob"));
-
-        if (!sourceBlob) {
+        const stack = await loadPathStack(selectedPath);
+        if (cancelled) return;
+        if (!stack) {
           throw new Error(`ZIP 내부에서 파일을 찾을 수 없습니다: ${selectedPath}`);
         }
 
-        const img = await loadImageFromBlob(sourceBlob);
-        if (cancelled) return;
-
-        const width = img.naturalWidth || 16;
-        const height = img.naturalHeight || 16;
-        canvas.width = width;
-        canvas.height = height;
-        ctx.imageSmoothingEnabled = false;
-        ctx.clearRect(0, 0, width, height);
-        ctx.drawImage(img, 0, 0);
-        updateDimensions(width, height);
-
-        const initialSnapshot = ctx.getImageData(0, 0, width, height);
-        perPathHistoryRef.current.set(selectedPath, {
-          stack: [cloneImageData(initialSnapshot)],
-          index: 0,
-        });
+        canvas.width = stack.width;
+        canvas.height = stack.height;
+        compositeLayersToCanvas(stack.layers, canvas, { includeSmart: false });
+        updateDimensions(stack.width, stack.height);
+        syncLayerUiState(selectedPath);
         syncHistoryFlags();
         syncLivePreview();
       } catch (error) {
@@ -372,59 +662,25 @@ export function usePixelEditor({
 
         await Promise.all(
           uniquePaths.map(async (path) => {
-            const existingPathHist = perPathHistoryRef.current.get(path);
+            const stack = await loadPathStack(path);
+            if (!stack || cancelled) return;
+
             const off = document.createElement("canvas");
-            const offCtx = off.getContext("2d", { willReadFrequently: true });
-            if (!offCtx) return;
-
-            if (existingPathHist && existingPathHist.stack.length > 0) {
-              const snap = existingPathHist.stack[existingPathHist.index];
-              off.width = snap.width;
-              off.height = snap.height;
-              offCtx.imageSmoothingEnabled = false;
-              offCtx.putImageData(snap, 0, 0);
-              if (path === selectedPath) {
-                baseW = snap.width;
-                baseH = snap.height;
-              }
-              buffers.set(path, off);
-              return;
-            }
-
-            const blob =
-              modifiedTexturesRef.current.get(path) ??
-              (await zipInstance.file(path)?.async("blob"));
-            if (!blob) return;
-
-            const img = await loadImageFromBlob(blob);
-            if (cancelled) return;
-
-            const w = img.naturalWidth || 16;
-            const h = img.naturalHeight || 16;
-            off.width = w;
-            off.height = h;
-            offCtx.imageSmoothingEnabled = false;
-            offCtx.clearRect(0, 0, w, h);
-            offCtx.drawImage(img, 0, 0);
+            off.width = stack.width;
+            off.height = stack.height;
+            compositeLayersToCanvas(stack.layers, off, { includeSmart: false });
             if (path === selectedPath) {
-              baseW = w;
-              baseH = h;
+              baseW = stack.width;
+              baseH = stack.height;
             }
-
-            const initSnap = offCtx.getImageData(0, 0, w, h);
-            perPathHistoryRef.current.set(path, {
-              stack: [cloneImageData(initSnap)],
-              index: 0,
-            });
             buffers.set(path, off);
           })
         );
 
         if (cancelled) return;
 
-        // 정사각형이 아닌 애니메이션 스트립 등 예외가 있으면 첫 프레임 크기 기준 정규화
         const faceW = baseW;
-        const faceH = baseH > baseW ? baseW : baseH;
+        const faceH = isAnimatedStripDimensions(baseW, baseH) ? baseW : baseH;
 
         netKeyRef.current = nextNetKey;
         netSlotsRef.current = slots;
@@ -444,7 +700,9 @@ export function usePixelEditor({
           const buf = buffers.get(slot.path);
           if (!buf) continue;
           const srcW = buf.width;
-          const srcH = buf.height > buf.width ? buf.width : buf.height;
+          const srcH = isAnimatedStripDimensions(buf.width, buf.height)
+            ? buf.width
+            : buf.height;
           ctx.drawImage(
             buf,
             0,
@@ -463,6 +721,7 @@ export function usePixelEditor({
         }
 
         updateDimensions(netW, netH);
+        syncLayerUiState(selectedPath);
         syncHistoryFlags();
         syncLivePreview();
       } catch (error) {
@@ -489,13 +748,14 @@ export function usePixelEditor({
       cancelled = true;
     };
   }, [
-    selectedPath,
-    viewMode,
-    zipInstance,
     onError,
+    selectedPath,
     syncHistoryFlags,
+    syncLayerUiState,
     syncLivePreview,
     updateDimensions,
+    viewMode,
+    zipInstance,
   ]);
 
   const getPixelCoordinates = useCallback(
@@ -561,97 +821,20 @@ export function usePixelEditor({
     [onCursorMove, resolveSlotAtNetPixel, viewMode]
   );
 
-  const captureNetBeforeSnapshots = useCallback(() => {
-    netBeforeMapRef.current.clear();
-    netTouchedPathsRef.current.clear();
-    for (const [path, buf] of netBuffersRef.current.entries()) {
-      const bCtx = buf.getContext("2d", { willReadFrequently: true });
-      if (!bCtx) continue;
-      netBeforeMapRef.current.set(
-        path,
-        bCtx.getImageData(0, 0, buf.width, buf.height)
-      );
-    }
-  }, []);
-
-  const commitNetTransaction = useCallback(async () => {
-    const touched = Array.from(netTouchedPathsRef.current);
-    netTouchedPathsRef.current.clear();
-    if (touched.length === 0) return;
-
-    const changes: NetTransactionChange[] = [];
-    const blobUpdates: { path: string; blob: Blob }[] = [];
-
-    for (const path of touched) {
-      const buf = netBuffersRef.current.get(path);
-      const before = netBeforeMapRef.current.get(path);
-      const bCtx = buf?.getContext("2d", { willReadFrequently: true });
-      if (!buf || !before || !bCtx) continue;
-
-      const after = bCtx.getImageData(0, 0, buf.width, buf.height);
-      changes.push({
-        path,
-        before: cloneImageData(before),
-        after: cloneImageData(after),
-      });
-
-      pushPathHistorySnapshot(path, after);
-      const blob = await canvasToPngBlob(buf);
-      blobUpdates.push({ path, blob });
-    }
-
-    if (changes.length > 0) {
-      const key = netKeyRef.current;
-      let nh = netHistoryRef.current.get(key);
-      if (!nh) {
-        nh = { stack: [], index: -1 };
-        netHistoryRef.current.set(key, nh);
+  const resolveActiveRasterTarget = useCallback(
+    (path: string): { stack: LayerStackEntry; layerCanvas: HTMLCanvasElement } | null => {
+      const stack = layerStacksRef.current.get(path);
+      if (!stack) return null;
+      const active =
+        stack.layers.find((l) => l.id === stack.activeId) ??
+        stack.layers[stack.layers.length - 1];
+      if (!active || active.kind !== "raster" || !active.canvas) {
+        return null;
       }
-      const trimmed = nh.stack.slice(0, nh.index + 1);
-      trimmed.push(changes);
-      if (trimmed.length > MAX_HISTORY_STEPS) {
-        trimmed.shift();
-      }
-      nh.stack = trimmed;
-      nh.index = trimmed.length - 1;
-    }
-
-    syncHistoryFlags();
-    syncLivePreview();
-
-    if (blobUpdates.length > 0) {
-      onCommitTextures(blobUpdates);
-    }
-  }, [onCommitTextures, pushPathHistorySnapshot, syncHistoryFlags, syncLivePreview]);
-
-  const commitSingleSnapshot = useCallback(async () => {
-    const canvas = canvasRef.current;
-    if (!canvas || !selectedPath) return;
-
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    if (!ctx) return;
-
-    const snapshot = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    pushPathHistorySnapshot(selectedPath, snapshot);
-    syncHistoryFlags();
-    syncLivePreview();
-
-    try {
-      const blob = await canvasToPngBlob(canvas);
-      onCommitTextures([{ path: selectedPath, blob }]);
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "텍스처 저장에 실패했습니다.";
-      onError?.(message);
-    }
-  }, [
-    onCommitTextures,
-    onError,
-    pushPathHistorySnapshot,
-    selectedPath,
-    syncHistoryFlags,
-    syncLivePreview,
-  ]);
+      return { stack, layerCanvas: active.canvas };
+    },
+    []
+  );
 
   const applyToolAtPixel = useCallback(
     (x: number, y: number) => {
@@ -659,56 +842,77 @@ export function usePixelEditor({
         const hit = resolveSlotAtNetPixel(x, y);
         if (!hit) return;
 
-        const buf = netBuffersRef.current.get(hit.slot.path);
-        const bCtx = buf?.getContext("2d", { willReadFrequently: true });
-        if (!buf || !bCtx) return;
+        const stack = layerStacksRef.current.get(hit.slot.path);
+        if (!stack) return;
 
         const { width: fw, height: fh } = netFaceSizeRef.current;
-        const bufH = buf.height > buf.width ? buf.width : buf.height;
-        const bx = Math.min(buf.width - 1, Math.floor((hit.localX / fw) * buf.width));
+        const bufH = isAnimatedStripDimensions(stack.width, stack.height)
+          ? stack.width
+          : stack.height;
+        const bx = Math.min(stack.width - 1, Math.floor((hit.localX / fw) * stack.width));
         const by = Math.min(bufH - 1, Math.floor((hit.localY / fh) * bufH));
-        const scaledBrush = Math.max(1, Math.round(brushSize * (buf.width / fw)));
 
-        bCtx.imageSmoothingEnabled = false;
-
-        if (activeTool === "pen" || activeTool === "eraser") {
-          paintBrushAtPixel(bCtx, bx, by, scaledBrush, activeTool, activeColor);
-          netTouchedPathsRef.current.add(hit.slot.path);
-          hasDrawnRef.current = true;
-          blitAllSlotsToNetCanvas(hit.slot.path);
-        } else if (activeTool === "picker") {
-          const pixel = bCtx.getImageData(bx, by, 1, 1).data;
-          if (pixel[3] > 0) {
+        if (activeTool === "picker") {
+          const flat = renderFlattenedCanvasFromStack(stack);
+          const fCtx = flat.getContext("2d", { willReadFrequently: true });
+          const pixel = fCtx?.getImageData(bx, by, 1, 1).data;
+          if (pixel && pixel[3] > 0) {
             onPickColor(rgbaToHex(pixel[0], pixel[1], pixel[2]));
           }
+          return;
+        }
+
+        if (activeTool !== "pen" && activeTool !== "eraser") return;
+
+        const target = resolveActiveRasterTarget(hit.slot.path);
+        if (!target) return;
+        const lCtx = target.layerCanvas.getContext("2d", { willReadFrequently: true });
+        if (!lCtx) return;
+
+        const scaledBrush = Math.max(1, Math.round(brushSize * (stack.width / fw)));
+        lCtx.imageSmoothingEnabled = false;
+        paintBrushAtPixel(lCtx, bx, by, scaledBrush, activeTool, activeColor);
+        netTouchedPathsRef.current.add(hit.slot.path);
+        hasDrawnRef.current = true;
+        renderStackToTargets(hit.slot.path);
+        return;
+      }
+
+      if (!selectedPath) return;
+      const stack = layerStacksRef.current.get(selectedPath);
+      if (!stack) return;
+
+      if (activeTool === "picker") {
+        const flat = renderFlattenedCanvasFromStack(stack);
+        const fCtx = flat.getContext("2d", { willReadFrequently: true });
+        const pixel = fCtx?.getImageData(x, y, 1, 1).data;
+        if (pixel && pixel[3] > 0) {
+          onPickColor(rgbaToHex(pixel[0], pixel[1], pixel[2]));
         }
         return;
       }
 
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const ctx = canvas.getContext("2d", { willReadFrequently: true });
-      if (!ctx) return;
+      if (activeTool !== "pen" && activeTool !== "eraser") return;
 
-      ctx.imageSmoothingEnabled = false;
+      const target = resolveActiveRasterTarget(selectedPath);
+      if (!target) return;
+      const lCtx = target.layerCanvas.getContext("2d", { willReadFrequently: true });
+      if (!lCtx) return;
 
-      if (activeTool === "pen" || activeTool === "eraser") {
-        paintBrushAtPixel(ctx, x, y, brushSize, activeTool, activeColor);
-        hasDrawnRef.current = true;
-      } else if (activeTool === "picker") {
-        const pixel = ctx.getImageData(x, y, 1, 1).data;
-        if (pixel[3] > 0) {
-          onPickColor(rgbaToHex(pixel[0], pixel[1], pixel[2]));
-        }
-      }
+      lCtx.imageSmoothingEnabled = false;
+      paintBrushAtPixel(lCtx, x, y, brushSize, activeTool, activeColor);
+      hasDrawnRef.current = true;
+      renderStackToTargets(selectedPath);
     },
     [
       activeColor,
       activeTool,
-      blitAllSlotsToNetCanvas,
       brushSize,
       onPickColor,
+      renderStackToTargets,
+      resolveActiveRasterTarget,
       resolveSlotAtNetPixel,
+      selectedPath,
       viewMode,
     ]
   );
@@ -728,7 +932,6 @@ export function usePixelEditor({
 
       const coords = getPixelCoordinates(event.clientX, event.clientY);
       if (!coords) return;
-
       reportCursor(coords);
 
       if (activeTool === "picker") {
@@ -736,49 +939,72 @@ export function usePixelEditor({
         return;
       }
 
+      const targetPath =
+        viewMode === "net"
+          ? resolveSlotAtNetPixel(coords.x, coords.y)?.slot.path ?? null
+          : selectedPath;
+      if (!targetPath) return;
+
+      const rasterTarget = resolveActiveRasterTarget(targetPath);
+      if (!rasterTarget) {
+        onError?.(
+          "원본 이미지 레이어에는 직접 그릴 수 없습니다. 픽셀 레이어를 선택하거나 '픽셀화 적용(Rasterize)' 후 그려주세요."
+        );
+        return;
+      }
+
       if (activeTool === "fill") {
+        const lCtx = rasterTarget.layerCanvas.getContext("2d", {
+          willReadFrequently: true,
+        });
+        if (!lCtx) return;
+
         if (viewMode === "net") {
           const hit = resolveSlotAtNetPixel(coords.x, coords.y);
           if (!hit) return;
-          const buf = netBuffersRef.current.get(hit.slot.path);
-          const bCtx = buf?.getContext("2d", { willReadFrequently: true });
-          if (!buf || !bCtx) return;
-
           captureNetBeforeSnapshots();
           const { width: fw, height: fh } = netFaceSizeRef.current;
-          const bufH = buf.height > buf.width ? buf.width : buf.height;
-          const bx = Math.min(buf.width - 1, Math.floor((hit.localX / fw) * buf.width));
-          const by = Math.min(bufH - 1, Math.floor((hit.localY / fh) * bufH));
+          const bufH = isAnimatedStripDimensions(
+            rasterTarget.stack.width,
+            rasterTarget.stack.height
+          )
+            ? rasterTarget.stack.width
+            : rasterTarget.stack.height;
+          const bx = Math.min(
+            rasterTarget.stack.width - 1,
+            Math.floor((hit.localX / fw) * rasterTarget.stack.width)
+          );
+          const by = Math.min(
+            bufH - 1,
+            Math.floor((hit.localY / fh) * bufH)
+          );
           const changed = floodFillPixels(
-            bCtx,
-            buf.width,
+            lCtx,
+            rasterTarget.layerCanvas.width,
             bufH,
             bx,
             by,
             activeColor
           );
           if (changed) {
-            netTouchedPathsRef.current.add(hit.slot.path);
-            blitAllSlotsToNetCanvas(hit.slot.path);
+            renderStackToTargets(targetPath);
+            netTouchedPathsRef.current.add(targetPath);
             void commitNetTransaction();
           }
           return;
         }
 
-        const canvas = canvasRef.current;
-        const ctx = canvas?.getContext("2d", { willReadFrequently: true });
-        if (canvas && ctx) {
-          const changed = floodFillPixels(
-            ctx,
-            canvas.width,
-            canvas.height,
-            coords.x,
-            coords.y,
-            activeColor
-          );
-          if (changed) {
-            void commitSingleSnapshot();
-          }
+        const changed = floodFillPixels(
+          lCtx,
+          rasterTarget.layerCanvas.width,
+          rasterTarget.layerCanvas.height,
+          coords.x,
+          coords.y,
+          activeColor
+        );
+        if (changed) {
+          renderStackToTargets(targetPath);
+          void commitSingleSnapshot();
         }
         return;
       }
@@ -798,14 +1024,17 @@ export function usePixelEditor({
       activeColor,
       activeTool,
       applyToolAtPixel,
-      blitAllSlotsToNetCanvas,
       captureNetBeforeSnapshots,
       commitNetTransaction,
       commitSingleSnapshot,
       getPixelCoordinates,
       isLoadingTexture,
+      onError,
+      renderStackToTargets,
       reportCursor,
+      resolveActiveRasterTarget,
       resolveSlotAtNetPixel,
+      selectedPath,
       syncLivePreview,
       viewMode,
     ]
@@ -864,35 +1093,313 @@ export function usePixelEditor({
     }
   }, [onCursorMove]);
 
-  const applyTransform = useCallback(
-    async (mode: CanvasTransformMode) => {
-      if (!selectedPath || isLoadingTexture) return;
+  // --- Layer Stack Management Operations (Part 2) ---
 
-      if (viewMode === "net") {
-        const buf = netBuffersRef.current.get(selectedPath);
-        if (!buf) return;
-        captureNetBeforeSnapshots();
-        transformCanvasPixels(buf, mode);
-        netTouchedPathsRef.current.add(selectedPath);
-        blitAllSlotsToNetCanvas(selectedPath);
-        await commitNetTransaction();
+  const addLayer = useCallback(() => {
+    if (!selectedPath || isLoadingTexture) return;
+    const stack = layerStacksRef.current.get(selectedPath);
+    if (!stack) return;
+
+    if (viewMode === "net") captureNetBeforeSnapshots();
+
+    const off = document.createElement("canvas");
+    off.width = stack.width;
+    off.height = stack.height;
+    const newId = createLayerId();
+    const nextLayer: EditorLayer = {
+      id: newId,
+      name: `레이어 ${stack.layers.length + 1}`,
+      kind: "raster",
+      visible: true,
+      opacity: 1,
+      canvas: off,
+    };
+
+    const idx = stack.layers.findIndex((l) => l.id === stack.activeId);
+    const insertIdx = idx >= 0 ? idx + 1 : stack.layers.length;
+    stack.layers.splice(insertIdx, 0, nextLayer);
+    stack.activeId = newId;
+
+    void commitCurrentChange(selectedPath);
+  }, [
+    captureNetBeforeSnapshots,
+    commitCurrentChange,
+    isLoadingTexture,
+    selectedPath,
+    viewMode,
+  ]);
+
+  const deleteLayer = useCallback(
+    (layerId: string) => {
+      if (!selectedPath || isLoadingTexture) return;
+      const stack = layerStacksRef.current.get(selectedPath);
+      if (!stack || stack.layers.length <= 1) return;
+
+      const idx = stack.layers.findIndex((l) => l.id === layerId);
+      if (idx < 0) return;
+
+      if (viewMode === "net") captureNetBeforeSnapshots();
+      stack.layers.splice(idx, 1);
+      if (stack.activeId === layerId) {
+        const nextIdx = Math.max(0, Math.min(stack.layers.length - 1, idx));
+        stack.activeId = stack.layers[nextIdx].id;
+      }
+
+      void commitCurrentChange(selectedPath);
+    },
+    [
+      captureNetBeforeSnapshots,
+      commitCurrentChange,
+      isLoadingTexture,
+      selectedPath,
+      viewMode,
+    ]
+  );
+
+  const selectLayer = useCallback(
+    (layerId: string) => {
+      if (!selectedPath) return;
+      const stack = layerStacksRef.current.get(selectedPath);
+      if (!stack) return;
+      if (!stack.layers.some((l) => l.id === layerId)) return;
+      stack.activeId = layerId;
+      syncLayerUiState(selectedPath);
+    },
+    [selectedPath, syncLayerUiState]
+  );
+
+  const toggleLayerVisibility = useCallback(
+    (layerId: string) => {
+      if (!selectedPath || isLoadingTexture) return;
+      const stack = layerStacksRef.current.get(selectedPath);
+      if (!stack) return;
+      const target = stack.layers.find((l) => l.id === layerId);
+      if (!target) return;
+
+      if (viewMode === "net") captureNetBeforeSnapshots();
+      target.visible = !target.visible;
+      void commitCurrentChange(selectedPath);
+    },
+    [
+      captureNetBeforeSnapshots,
+      commitCurrentChange,
+      isLoadingTexture,
+      selectedPath,
+      viewMode,
+    ]
+  );
+
+  const moveLayer = useCallback(
+    (layerId: string, direction: "up" | "down") => {
+      if (!selectedPath || isLoadingTexture) return;
+      const stack = layerStacksRef.current.get(selectedPath);
+      if (!stack) return;
+      const idx = stack.layers.findIndex((l) => l.id === layerId);
+      if (idx < 0) return;
+
+      const swapIdx = direction === "up" ? idx + 1 : idx - 1;
+      if (swapIdx < 0 || swapIdx >= stack.layers.length) return;
+
+      if (viewMode === "net") captureNetBeforeSnapshots();
+      const [moved] = stack.layers.splice(idx, 1);
+      stack.layers.splice(swapIdx, 0, moved);
+      void commitCurrentChange(selectedPath);
+    },
+    [
+      captureNetBeforeSnapshots,
+      commitCurrentChange,
+      isLoadingTexture,
+      selectedPath,
+      viewMode,
+    ]
+  );
+
+  const reorderLayer = useCallback(
+    (fromId: string, toId: string) => {
+      if (!selectedPath || isLoadingTexture || fromId === toId) return;
+      const stack = layerStacksRef.current.get(selectedPath);
+      if (!stack) return;
+      const fromIdx = stack.layers.findIndex((l) => l.id === fromId);
+      const toIdx = stack.layers.findIndex((l) => l.id === toId);
+      if (fromIdx < 0 || toIdx < 0) return;
+
+      if (viewMode === "net") captureNetBeforeSnapshots();
+      const [moved] = stack.layers.splice(fromIdx, 1);
+      stack.layers.splice(toIdx, 0, moved);
+      void commitCurrentChange(selectedPath);
+    },
+    [
+      captureNetBeforeSnapshots,
+      commitCurrentChange,
+      isLoadingTexture,
+      selectedPath,
+      viewMode,
+    ]
+  );
+
+  const changeLayerOpacity = useCallback(
+    (layerId: string, opacity: number) => {
+      if (!selectedPath) return;
+      const stack = layerStacksRef.current.get(selectedPath);
+      if (!stack) return;
+      const target = stack.layers.find((l) => l.id === layerId);
+      if (!target) return;
+
+      if (viewMode === "net") captureNetBeforeSnapshots();
+      target.opacity = Math.max(0, Math.min(1, opacity));
+      void commitCurrentChange(selectedPath);
+    },
+    [captureNetBeforeSnapshots, commitCurrentChange, selectedPath, viewMode]
+  );
+
+  const rasterizeLayer = useCallback(
+    async (layerId: string) => {
+      if (!selectedPath || isLoadingTexture) return;
+      const stack = layerStacksRef.current.get(selectedPath);
+      if (!stack) return;
+      const idx = stack.layers.findIndex((l) => l.id === layerId);
+      if (idx < 0) return;
+      const target = stack.layers[idx];
+      if (target.kind !== "smart-image" || !target.sourceImage || !target.transform) {
         return;
       }
 
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const nextSize = transformCanvasPixels(canvas, mode);
-      updateDimensions(nextSize.width, nextSize.height);
-      await commitSingleSnapshot();
+      if (viewMode === "net") captureNetBeforeSnapshots();
+
+      const rasterCanvas = document.createElement("canvas");
+      rasterCanvas.width = stack.width;
+      rasterCanvas.height = stack.height;
+      const rCtx = rasterCanvas.getContext("2d", { willReadFrequently: true });
+      if (!rCtx) return;
+
+      // 핵심: 픽셀화 적용 시 현재 캔버스 크기(예: 16x16)와 imageSmoothingEnabled = false 적용
+      renderSmartImageLayerToCtx(
+        rCtx,
+        stack.width,
+        stack.height,
+        target.sourceImage,
+        target.transform,
+        target.opacity,
+        true
+      );
+
+      stack.layers[idx] = {
+        id: target.id,
+        name: `${target.name} (픽셀화)`,
+        kind: "raster",
+        visible: target.visible,
+        opacity: 1,
+        canvas: rasterCanvas,
+      };
+      stack.activeId = target.id;
+      freeTransformSourceRef.current = null;
+      freeTransformSmartOriginRef.current = null;
+      setFreeTransformState(null);
+      setCropState(null);
+
+      await commitCurrentChange(selectedPath);
+      onSuccess?.(
+        `원본 이미지 레이어가 현재 해상도(${stack.width}×${stack.height}) 도트 픽셀로 병합 적용되었습니다.`
+      );
     },
     [
-      blitAllSlotsToNetCanvas,
       captureNetBeforeSnapshots,
-      commitNetTransaction,
-      commitSingleSnapshot,
+      commitCurrentChange,
+      isLoadingTexture,
+      onSuccess,
+      selectedPath,
+      viewMode,
+    ]
+  );
+
+  const mergeLayerDown = useCallback(
+    async (layerId: string) => {
+      if (!selectedPath || isLoadingTexture) return;
+      const stack = layerStacksRef.current.get(selectedPath);
+      if (!stack || stack.layers.length <= 1) return;
+
+      const idx = stack.layers.findIndex((l) => l.id === layerId);
+      if (idx <= 0) return;
+
+      if (viewMode === "net") captureNetBeforeSnapshots();
+
+      const upper = stack.layers[idx];
+      const lower = stack.layers[idx - 1];
+      const mergedCanvas = document.createElement("canvas");
+      mergedCanvas.width = stack.width;
+      mergedCanvas.height = stack.height;
+      compositeLayersToCanvas([lower, upper], mergedCanvas, {
+        includeSmart: true,
+        forcePixelated: true,
+      });
+
+      stack.layers.splice(idx - 1, 2, {
+        id: lower.id,
+        name: lower.kind === "raster" ? lower.name : `${lower.name} (병합)`,
+        kind: "raster",
+        visible: true,
+        opacity: 1,
+        canvas: mergedCanvas,
+      });
+      stack.activeId = lower.id;
+
+      await commitCurrentChange(selectedPath);
+      onSuccess?.("선택한 레이어를 아래 레이어와 병합했습니다.");
+    },
+    [
+      captureNetBeforeSnapshots,
+      commitCurrentChange,
+      isLoadingTexture,
+      onSuccess,
+      selectedPath,
+      viewMode,
+    ]
+  );
+
+  // --- Transforms, Resolution Scaling, Reset ---
+
+  const applyTransform = useCallback(
+    async (mode: CanvasTransformMode) => {
+      if (!selectedPath || isLoadingTexture) return;
+      const stack = layerStacksRef.current.get(selectedPath);
+      if (!stack) return;
+
+      if (viewMode === "net") captureNetBeforeSnapshots();
+
+      let nextW = stack.width;
+      let nextH = stack.height;
+      for (const layer of stack.layers) {
+        if (layer.kind === "raster" && layer.canvas) {
+          const size = transformCanvasPixels(layer.canvas, mode);
+          nextW = size.width;
+          nextH = size.height;
+        } else if (layer.kind === "smart-image" && layer.transform) {
+          const t = layer.transform;
+          if (mode === "flip-h") {
+            t.offsetX = -t.offsetX;
+          } else if (mode === "flip-v") {
+            t.offsetY = -t.offsetY;
+          } else if (mode === "rotate-cw") {
+            const nextOx = -t.offsetY;
+            const nextOy = t.offsetX;
+            t.offsetX = nextOx;
+            t.offsetY = nextOy;
+            let rot = t.rotation + 90;
+            while (rot > 180) rot -= 360;
+            t.rotation = rot;
+          }
+        }
+      }
+      stack.width = nextW;
+      stack.height = nextH;
+
+      await commitCurrentChange(selectedPath);
+    },
+    [
+      captureNetBeforeSnapshots,
+      commitCurrentChange,
       isLoadingTexture,
       selectedPath,
-      updateDimensions,
       viewMode,
     ]
   );
@@ -900,38 +1407,46 @@ export function usePixelEditor({
   const resizeCurrentTexture = useCallback(
     async (targetWidth: number) => {
       if (!selectedPath || isLoadingTexture) return;
+      const stack = layerStacksRef.current.get(selectedPath);
+      if (!stack) return;
+
+      if (viewMode === "net") captureNetBeforeSnapshots();
+
+      const scaleFactor = targetWidth / Math.max(1, stack.width);
+      let nextW = Math.max(1, targetWidth);
+      let nextH = Math.max(1, Math.round(stack.height * scaleFactor));
+
+      for (const layer of stack.layers) {
+        if (layer.kind === "raster" && layer.canvas) {
+          const res = resizeCanvasPixels(layer.canvas, targetWidth);
+          nextW = res.width;
+          nextH = res.height;
+        }
+      }
+      stack.width = nextW;
+      stack.height = nextH;
 
       if (viewMode === "net") {
-        const buf = netBuffersRef.current.get(selectedPath);
         const mainCanvas = canvasRef.current;
-        if (!buf || !mainCanvas) return;
-
-        captureNetBeforeSnapshots();
-        const nextSize = resizeCanvasPixels(buf, targetWidth);
-        netTouchedPathsRef.current.add(selectedPath);
-
-        const nextFaceW = nextSize.width;
-        const nextFaceH =
-          nextSize.height > nextSize.width ? nextSize.width : nextSize.height;
+        const nextFaceW = nextW;
+        const nextFaceH = isAnimatedStripDimensions(nextW, nextH) ? nextW : nextH;
         netFaceSizeRef.current = { width: nextFaceW, height: nextFaceH };
         setNetFaceSize({ width: nextFaceW, height: nextFaceH });
-
-        const netW = nextFaceW * 4;
-        const netH = nextFaceH * 3;
-        mainCanvas.width = netW;
-        mainCanvas.height = netH;
-        updateDimensions(netW, netH);
-
-        blitAllSlotsToNetCanvas();
-        await commitNetTransaction();
-        return;
+        if (mainCanvas) {
+          mainCanvas.width = nextFaceW * 4;
+          mainCanvas.height = nextFaceH * 3;
+          updateDimensions(mainCanvas.width, mainCanvas.height);
+        }
       }
 
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const nextSize = resizeCanvasPixels(canvas, targetWidth);
-      updateDimensions(nextSize.width, nextSize.height);
-      await commitSingleSnapshot();
+      renderStackToTargets(selectedPath);
+      if (viewMode === "net") {
+        blitAllSlotsToNetCanvas();
+        netTouchedPathsRef.current.add(selectedPath);
+        await commitNetTransaction();
+      } else {
+        await commitSingleSnapshot();
+      }
     },
     [
       blitAllSlotsToNetCanvas,
@@ -939,6 +1454,7 @@ export function usePixelEditor({
       commitNetTransaction,
       commitSingleSnapshot,
       isLoadingTexture,
+      renderStackToTargets,
       selectedPath,
       updateDimensions,
       viewMode,
@@ -957,40 +1473,48 @@ export function usePixelEditor({
       const blob = await entry.async("blob");
       const img = await loadImageFromBlob(blob);
 
+      const width = img.naturalWidth || 16;
+      const height = img.naturalHeight || 16;
+      const off = document.createElement("canvas");
+      off.width = width;
+      off.height = height;
+      const oCtx = off.getContext("2d", { willReadFrequently: true });
+      if (!oCtx) return;
+      oCtx.imageSmoothingEnabled = false;
+      oCtx.clearRect(0, 0, width, height);
+      oCtx.drawImage(img, 0, 0);
+
+      const freshStack = createSingleLayerStackFromCanvas(off);
+      layerStacksRef.current.set(selectedPath, freshStack);
+      perPathHistoryRef.current.set(selectedPath, {
+        stack: [cloneLayerStackEntry(freshStack)],
+        index: 0,
+      });
+
       if (viewMode === "net") {
         const buf = netBuffersRef.current.get(selectedPath);
-        const bCtx = buf?.getContext("2d", { willReadFrequently: true });
-        if (buf && bCtx) {
-          bCtx.imageSmoothingEnabled = false;
-          bCtx.clearRect(0, 0, buf.width, buf.height);
-          bCtx.drawImage(img, 0, 0, buf.width, buf.height);
-          const snap = bCtx.getImageData(0, 0, buf.width, buf.height);
-          perPathHistoryRef.current.set(selectedPath, {
-            stack: [cloneImageData(snap)],
-            index: 0,
-          });
-          blitAllSlotsToNetCanvas(selectedPath);
+        if (buf) {
+          buf.width = width;
+          buf.height = height;
+          buf.getContext("2d")?.drawImage(off, 0, 0);
         }
+        const faceH = isAnimatedStripDimensions(width, height) ? width : height;
+        netFaceSizeRef.current = { width, height: faceH };
+        setNetFaceSize({ width, height: faceH });
+        canvas.width = width * 4;
+        canvas.height = faceH * 3;
+        updateDimensions(canvas.width, canvas.height);
+        blitAllSlotsToNetCanvas();
       } else {
-        const ctx = canvas.getContext("2d", { willReadFrequently: true });
-        if (!ctx) return;
-
-        const width = img.naturalWidth || 16;
-        const height = img.naturalHeight || 16;
         canvas.width = width;
         canvas.height = height;
-        ctx.imageSmoothingEnabled = false;
-        ctx.clearRect(0, 0, width, height);
-        ctx.drawImage(img, 0, 0);
+        canvas.getContext("2d")?.drawImage(off, 0, 0);
         updateDimensions(width, height);
-
-        const snapshot = ctx.getImageData(0, 0, width, height);
-        perPathHistoryRef.current.set(selectedPath, {
-          stack: [cloneImageData(snapshot)],
-          index: 0,
-        });
       }
 
+      setFreeTransformState(null);
+      setCropState(null);
+      syncLayerUiState(selectedPath);
       syncHistoryFlags();
       syncLivePreview();
       onResetTexture?.(selectedPath);
@@ -1002,17 +1526,21 @@ export function usePixelEditor({
     onResetTexture,
     selectedPath,
     syncHistoryFlags,
+    syncLayerUiState,
     syncLivePreview,
     updateDimensions,
     viewMode,
     zipInstance,
   ]);
 
+  // --- Non-Destructive Smart Image Layer & Pixelized Import (Part 3) ---
+
   const importImageToCanvas = useCallback(
     async (file: File, mode: ImageImportMode = "pixelated"): Promise<boolean> => {
       if (!selectedPath || isLoadingTexture) return false;
+      const stack = layerStacksRef.current.get(selectedPath);
+      if (!stack) return false;
 
-      const isHd = mode === "hd";
       const objectUrl = URL.createObjectURL(file);
       try {
         const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -1023,534 +1551,170 @@ export function usePixelEditor({
           element.src = objectUrl;
         });
 
-        if (img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+        const rawW = img.naturalWidth;
+        const rawH = img.naturalHeight;
+        if (rawW <= 0 || rawH <= 0) {
           throw new Error("유효하지 않은 이미지 크기입니다.");
         }
 
-        const rawW = img.naturalWidth;
-        const rawH = img.naturalHeight;
-        const MAX_HD_SHEET_EDGE = 512;
+        const cleanName = file.name.replace(/\.[^.]+$/, "").slice(0, 18) || "이미지";
 
-        const computeSheetTargetAndFit = (baseW: number, baseH: number) => {
-          let targetW = baseW;
-          let targetH = baseH;
-          if (isHd) {
-            const maxBaseEdge = Math.max(baseW, baseH);
-            const desiredEdge = Math.min(
-              MAX_HD_SHEET_EDGE,
-              Math.max(maxBaseEdge, Math.max(rawW, rawH))
-            );
-            if (desiredEdge > maxBaseEdge) {
-              const sheetScale = desiredEdge / maxBaseEdge;
-              targetW = Math.max(1, Math.round(baseW * sheetScale));
-              targetH = Math.max(1, Math.round(baseH * sheetScale));
-            }
-          }
-          const fitScale = Math.min(targetW / rawW, targetH / rawH);
-          const drawW = Math.max(1, Math.round(rawW * fitScale));
-          const drawH = Math.max(1, Math.round(rawH * fitScale));
-          const drawX = Math.floor((targetW - drawW) / 2);
-          const drawY = Math.floor((targetH - drawH) / 2);
-          return { targetW, targetH, drawX, drawY, drawW, drawH };
-        };
+        if (mode === "hd") {
+          // 비파괴 스마트 이미지 레이어로 추가 (캔버스 해상도 16x16 등은 그대로 유지하며 원본 화질 보존)
+          smartObjectUrlsRef.current.add(objectUrl);
+          if (viewMode === "net") captureNetBeforeSnapshots();
 
-        if (viewMode === "net") {
-          const buf = netBuffersRef.current.get(selectedPath);
-          const mainCanvas = canvasRef.current;
-          const bCtx = buf?.getContext("2d", { willReadFrequently: true });
-          if (!buf || !bCtx || !mainCanvas) return false;
-
-          captureNetBeforeSnapshots();
-
-          const baseW = buf.width;
-          const baseH =
-            buf.height >= buf.width * 2 && buf.height % buf.width === 0
-              ? buf.width
-              : buf.height;
-          const { targetW, targetH, drawX, drawY, drawW, drawH } =
-            computeSheetTargetAndFit(baseW, baseH);
-
-          if (isHd) {
-            const restoreImageData = cloneImageData(
-              bCtx.getImageData(0, 0, buf.width, buf.height)
-            );
-            const baseLayer = document.createElement("canvas");
-            baseLayer.width = targetW;
-            baseLayer.height = targetH;
-            const baseCtx = baseLayer.getContext("2d");
-            if (!baseCtx) return false;
-            baseCtx.imageSmoothingEnabled = false;
-            baseCtx.drawImage(buf, 0, 0, baseW, baseH, 0, 0, targetW, targetH);
-
-            const overlayLayer = document.createElement("canvas");
-            overlayLayer.width = targetW;
-            overlayLayer.height = targetH;
-            const ovCtx = overlayLayer.getContext("2d");
-            if (!ovCtx) return false;
-            ovCtx.imageSmoothingEnabled = true;
-            ovCtx.imageSmoothingQuality = "high";
-            ovCtx.drawImage(img, drawX, drawY, drawW, drawH);
-
-            if (buf.width !== targetW || buf.height !== targetH) {
-              buf.width = targetW;
-              buf.height = targetH;
-              netFaceSizeRef.current = { width: targetW, height: targetH };
-              setNetFaceSize({ width: targetW, height: targetH });
-
-              const netW = targetW * 4;
-              const netH = targetH * 3;
-              mainCanvas.width = netW;
-              mainCanvas.height = netH;
-              updateDimensions(netW, netH);
-            }
-
-            const initialAdjustments: ImageAdjustments = {
-              ...DEFAULT_IMAGE_ADJUSTMENTS,
-              scale: 0.7,
-              smooth: true,
-            };
-            freeTransformBaseRef.current = baseLayer;
-            freeTransformSourceRef.current = overlayLayer;
-            freeTransformRestoreRef.current = {
-              width: buf.width === targetW ? baseW : restoreImageData.width,
-              height: restoreImageData.height,
-              imageData: restoreImageData,
-              netFaceW: baseW,
-              netFaceH: baseH,
-            };
-            setFreeTransformState({
-              contextKey: `${selectedPath}::${viewMode}`,
-              adjustments: initialAdjustments,
-            });
-
-            const comp = document.createElement("canvas");
-            comp.width = targetW;
-            comp.height = targetH;
-            renderAdjustedImageToCanvas(
-              overlayLayer,
-              comp,
-              initialAdjustments,
-              baseLayer
-            );
-            bCtx.imageSmoothingEnabled = false;
-            bCtx.clearRect(0, 0, targetW, targetH);
-            bCtx.drawImage(comp, 0, 0);
-            blitAllSlotsToNetCanvas(selectedPath);
-            syncLivePreview();
-            onSuccess?.(
-              `기존 텍스처 위에 사진(${targetW}×${targetH})이 추가되었습니다. 위치·크기를 맞춘 뒤 적용을 누르세요.`
-            );
-            return true;
-          }
-
-          bCtx.imageSmoothingEnabled = false;
-          bCtx.clearRect(0, 0, targetW, targetH);
-          bCtx.drawImage(img, drawX, drawY, drawW, drawH);
-          netTouchedPathsRef.current.add(selectedPath);
-          blitAllSlotsToNetCanvas(selectedPath);
-          await commitNetTransaction();
-          onSuccess?.("사진이 픽셀화되어 적용되었습니다.");
-          return true;
-        }
-
-        const canvas = canvasRef.current;
-        const ctx = canvas?.getContext("2d", { willReadFrequently: true });
-        if (!canvas || !ctx) return false;
-
-        const curW = canvas.width || 16;
-        const curH = canvas.height || 16;
-        const { targetW, targetH, drawX, drawY, drawW, drawH } =
-          computeSheetTargetAndFit(curW, curH);
-
-        if (isHd) {
-          const restoreImageData = cloneImageData(
-            ctx.getImageData(0, 0, curW, curH)
-          );
-          const baseLayer = document.createElement("canvas");
-          baseLayer.width = targetW;
-          baseLayer.height = targetH;
-          const baseCtx = baseLayer.getContext("2d");
-          if (!baseCtx) return false;
-          baseCtx.imageSmoothingEnabled = false;
-          baseCtx.drawImage(canvas, 0, 0, targetW, targetH);
-
-          const overlayLayer = document.createElement("canvas");
-          overlayLayer.width = targetW;
-          overlayLayer.height = targetH;
-          const ovCtx = overlayLayer.getContext("2d");
-          if (!ovCtx) return false;
-          ovCtx.imageSmoothingEnabled = true;
-          ovCtx.imageSmoothingQuality = "high";
-          ovCtx.drawImage(img, drawX, drawY, drawW, drawH);
-
-          if (canvas.width !== targetW || canvas.height !== targetH) {
-            canvas.width = targetW;
-            canvas.height = targetH;
-            updateDimensions(targetW, targetH);
-          }
-
-          const initialAdjustments: ImageAdjustments = {
-            ...DEFAULT_IMAGE_ADJUSTMENTS,
-            scale: 0.7,
+          const initialTransform: SmartImageTransform = {
+            offsetX: 0,
+            offsetY: 0,
+            scale: 0.85,
+            rotation: 0,
+            crop: { x: 0, y: 0, width: rawW, height: rawH },
             smooth: true,
           };
-          freeTransformBaseRef.current = baseLayer;
-          freeTransformSourceRef.current = overlayLayer;
-          freeTransformRestoreRef.current = {
-            width: curW,
-            height: curH,
-            imageData: restoreImageData,
+
+          const newId = createLayerId();
+          const smartLayer: EditorLayer = {
+            id: newId,
+            name: `${cleanName} (${rawW}×${rawH})`,
+            kind: "smart-image",
+            visible: true,
+            opacity: 1,
+            sourceImage: img,
+            sourceUrl: objectUrl,
+            naturalWidth: rawW,
+            naturalHeight: rawH,
+            transform: initialTransform,
           };
+
+          stack.layers.push(smartLayer);
+          stack.activeId = newId;
+
+          await commitCurrentChange(selectedPath);
+
+          // 삽입 직후 PPT 자유 변형 모드로 바로 이동/크기/회전 조절 가능
+          freeTransformSmartOriginRef.current = {
+            ...initialTransform,
+            crop: { ...initialTransform.crop },
+          };
+          freeTransformSourceRef.current = null;
           setFreeTransformState({
             contextKey: `${selectedPath}::${viewMode}`,
-            adjustments: initialAdjustments,
+            adjustments: {
+              ...DEFAULT_IMAGE_ADJUSTMENTS,
+              offsetX: initialTransform.offsetX,
+              offsetY: initialTransform.offsetY,
+              scale: initialTransform.scale,
+              rotation: initialTransform.rotation,
+              smooth: initialTransform.smooth,
+            },
           });
-          renderAdjustedImageToCanvas(
-            overlayLayer,
-            canvas,
-            initialAdjustments,
-            baseLayer
-          );
-          syncLivePreview();
+
           onSuccess?.(
-            `기존 텍스처 위에 사진(${targetW}×${targetH})이 추가되었습니다. 위치·크기를 맞춘 뒤 적용을 누르세요.`
+            `원본 이미지(${rawW}×${rawH})가 비파괴 레이어로 추가되었습니다. 크기·이동 후 '픽셀화 적용' 또는 'ZIP 내보내기'를 실행하세요.`
           );
           return true;
         }
 
-        ctx.imageSmoothingEnabled = false;
-        ctx.clearRect(0, 0, targetW, targetH);
-        ctx.drawImage(img, drawX, drawY, drawW, drawH);
-        await commitSingleSnapshot();
-        onSuccess?.("사진이 픽셀화되어 적용되었습니다.");
+        // '🖼️ 사진 픽셀화': 즉시 계단 현상(imageSmoothingEnabled=false)으로 새 래스터 레이어 생성
+        URL.revokeObjectURL(objectUrl);
+        if (viewMode === "net") captureNetBeforeSnapshots();
+
+        const off = document.createElement("canvas");
+        off.width = stack.width;
+        off.height = stack.height;
+        const oCtx = off.getContext("2d", { willReadFrequently: true });
+        if (!oCtx) return false;
+
+        const fitScale = Math.min(stack.width / rawW, stack.height / rawH);
+        const drawW = Math.max(1, Math.round(rawW * fitScale));
+        const drawH = Math.max(1, Math.round(rawH * fitScale));
+        const drawX = Math.floor((stack.width - drawW) / 2);
+        const drawY = Math.floor((stack.height - drawH) / 2);
+
+        oCtx.imageSmoothingEnabled = false;
+        oCtx.clearRect(0, 0, stack.width, stack.height);
+        oCtx.drawImage(img, drawX, drawY, drawW, drawH);
+
+        const newId = createLayerId();
+        stack.layers.push({
+          id: newId,
+          name: `${cleanName} (도트)`,
+          kind: "raster",
+          visible: true,
+          opacity: 1,
+          canvas: off,
+        });
+        stack.activeId = newId;
+
+        await commitCurrentChange(selectedPath);
+        onSuccess?.("사진이 픽셀화되어 새 레이어로 추가되었습니다.");
         return true;
       } catch (error) {
+        URL.revokeObjectURL(objectUrl);
         const message =
           error instanceof Error
             ? error.message
             : "사진을 캔버스에 불러오는 중 오류가 발생했습니다.";
         onError?.(message);
         return false;
-      } finally {
-        URL.revokeObjectURL(objectUrl);
       }
     },
     [
-      blitAllSlotsToNetCanvas,
       captureNetBeforeSnapshots,
-      commitNetTransaction,
-      commitSingleSnapshot,
+      commitCurrentChange,
       isLoadingTexture,
       onError,
       onSuccess,
       selectedPath,
-      syncLivePreview,
-      updateDimensions,
       viewMode,
     ]
   );
 
-  const undo = useCallback(async () => {
-    if (viewMode === "net") {
-      const nh = netHistoryRef.current.get(netKeyRef.current);
-      if (!nh || nh.index < 0) return;
-
-      const transaction = nh.stack[nh.index];
-      nh.index -= 1;
-
-      const updates: { path: string; blob: Blob }[] = [];
-      let restoredPrimarySize: { width: number; height: number } | null = null;
-      for (const change of transaction) {
-        const buf = netBuffersRef.current.get(change.path);
-        if (!buf) continue;
-        if (
-          buf.width !== change.before.width ||
-          buf.height !== change.before.height
-        ) {
-          buf.width = change.before.width;
-          buf.height = change.before.height;
-        }
-        const bCtx = buf.getContext("2d", { willReadFrequently: true });
-        if (!bCtx) continue;
-        bCtx.putImageData(change.before, 0, 0);
-        if (change.path === selectedPath) {
-          restoredPrimarySize = {
-            width: change.before.width,
-            height:
-              change.before.height >= change.before.width * 2 &&
-              change.before.height % change.before.width === 0
-                ? change.before.width
-                : change.before.height,
-          };
-        }
-
-        const ph = perPathHistoryRef.current.get(change.path);
-        if (ph && ph.index > 0) {
-          ph.index -= 1;
-        }
-        updates.push({ path: change.path, blob: await canvasToPngBlob(buf) });
-      }
-
-      const mainCanvas = canvasRef.current;
-      if (restoredPrimarySize && mainCanvas) {
-        netFaceSizeRef.current = restoredPrimarySize;
-        setNetFaceSize(restoredPrimarySize);
-        const netW = restoredPrimarySize.width * 4;
-        const netH = restoredPrimarySize.height * 3;
-        if (mainCanvas.width !== netW || mainCanvas.height !== netH) {
-          mainCanvas.width = netW;
-          mainCanvas.height = netH;
-          updateDimensions(netW, netH);
-        }
-      }
-      blitAllSlotsToNetCanvas();
-
-      syncHistoryFlags();
-      syncLivePreview();
-      if (updates.length > 0) {
-        onCommitTextures(updates);
-      }
-      return;
-    }
-
-    const canvas = canvasRef.current;
-    if (!canvas || !selectedPath) return;
-    const ph = perPathHistoryRef.current.get(selectedPath);
-    if (!ph || ph.index <= 0) return;
-
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    if (!ctx) return;
-
-    ph.index -= 1;
-    const snapshot = ph.stack[ph.index];
-    if (canvas.width !== snapshot.width || canvas.height !== snapshot.height) {
-      canvas.width = snapshot.width;
-      canvas.height = snapshot.height;
-      updateDimensions(snapshot.width, snapshot.height);
-    }
-    ctx.putImageData(snapshot, 0, 0);
-    syncHistoryFlags();
-    syncLivePreview();
-
-    const blob = await canvasToPngBlob(canvas);
-    onCommitTextures([{ path: selectedPath, blob }]);
-  }, [
-    blitAllSlotsToNetCanvas,
-    onCommitTextures,
-    selectedPath,
-    syncHistoryFlags,
-    syncLivePreview,
-    updateDimensions,
-    viewMode,
-  ]);
-
-  const redo = useCallback(async () => {
-    if (viewMode === "net") {
-      const nh = netHistoryRef.current.get(netKeyRef.current);
-      if (!nh || nh.index >= nh.stack.length - 1) return;
-
-      nh.index += 1;
-      const transaction = nh.stack[nh.index];
-
-      const updates: { path: string; blob: Blob }[] = [];
-      let restoredPrimarySize: { width: number; height: number } | null = null;
-      for (const change of transaction) {
-        const buf = netBuffersRef.current.get(change.path);
-        if (!buf) continue;
-        if (
-          buf.width !== change.after.width ||
-          buf.height !== change.after.height
-        ) {
-          buf.width = change.after.width;
-          buf.height = change.after.height;
-        }
-        const bCtx = buf.getContext("2d", { willReadFrequently: true });
-        if (!bCtx) continue;
-        bCtx.putImageData(change.after, 0, 0);
-        if (change.path === selectedPath) {
-          restoredPrimarySize = {
-            width: change.after.width,
-            height:
-              change.after.height >= change.after.width * 2 &&
-              change.after.height % change.after.width === 0
-                ? change.after.width
-                : change.after.height,
-          };
-        }
-
-        const ph = perPathHistoryRef.current.get(change.path);
-        if (ph && ph.index < ph.stack.length - 1) {
-          ph.index += 1;
-        }
-        updates.push({ path: change.path, blob: await canvasToPngBlob(buf) });
-      }
-
-      const mainCanvas = canvasRef.current;
-      if (restoredPrimarySize && mainCanvas) {
-        netFaceSizeRef.current = restoredPrimarySize;
-        setNetFaceSize(restoredPrimarySize);
-        const netW = restoredPrimarySize.width * 4;
-        const netH = restoredPrimarySize.height * 3;
-        if (mainCanvas.width !== netW || mainCanvas.height !== netH) {
-          mainCanvas.width = netW;
-          mainCanvas.height = netH;
-          updateDimensions(netW, netH);
-        }
-      }
-      blitAllSlotsToNetCanvas();
-
-      syncHistoryFlags();
-      syncLivePreview();
-      if (updates.length > 0) {
-        onCommitTextures(updates);
-      }
-      return;
-    }
-
-    const canvas = canvasRef.current;
-    if (!canvas || !selectedPath) return;
-    const ph = perPathHistoryRef.current.get(selectedPath);
-    if (!ph || ph.index >= ph.stack.length - 1) return;
-
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    if (!ctx) return;
-
-    ph.index += 1;
-    const snapshot = ph.stack[ph.index];
-    if (canvas.width !== snapshot.width || canvas.height !== snapshot.height) {
-      canvas.width = snapshot.width;
-      canvas.height = snapshot.height;
-      updateDimensions(snapshot.width, snapshot.height);
-    }
-    ctx.putImageData(snapshot, 0, 0);
-    syncHistoryFlags();
-    syncLivePreview();
-
-    const blob = await canvasToPngBlob(canvas);
-    onCommitTextures([{ path: selectedPath, blob }]);
-  }, [
-    blitAllSlotsToNetCanvas,
-    onCommitTextures,
-    selectedPath,
-    syncHistoryFlags,
-    syncLivePreview,
-    updateDimensions,
-    viewMode,
-  ]);
+  // --- Color Adjustments Dialog ---
 
   const captureAdjustmentSource = useCallback((): HTMLCanvasElement | null => {
     if (!selectedPath || isLoadingTexture) return null;
-
-    if (viewMode === "net") {
-      const buf = netBuffersRef.current.get(selectedPath);
-      if (!buf) return null;
-      const copy = document.createElement("canvas");
-      const faceH =
-        buf.height >= buf.width * 2 && buf.height % buf.width === 0
-          ? buf.width
-          : buf.height;
-      copy.width = buf.width;
-      copy.height = faceH;
-      const cCtx = copy.getContext("2d", { willReadFrequently: true });
-      if (!cCtx) return null;
-      cCtx.imageSmoothingEnabled = false;
-      cCtx.drawImage(buf, 0, 0, buf.width, faceH, 0, 0, buf.width, faceH);
-      return copy;
+    const target = resolveActiveRasterTarget(selectedPath);
+    if (!target) {
+      onError?.(
+        "원본 이미지 레이어는 '픽셀화 적용' 후 색감 보정을 적용할 수 있습니다."
+      );
+      return null;
     }
-
-    const canvas = canvasRef.current;
-    if (!canvas || canvas.width <= 0 || canvas.height <= 0) return null;
-    const copy = document.createElement("canvas");
-    copy.width = canvas.width;
-    copy.height = canvas.height;
-    const cCtx = copy.getContext("2d", { willReadFrequently: true });
-    if (!cCtx) return null;
-    cCtx.imageSmoothingEnabled = false;
-    cCtx.drawImage(canvas, 0, 0);
-    return copy;
-  }, [isLoadingTexture, selectedPath, viewMode]);
+    return cloneCanvas(target.layerCanvas);
+  }, [isLoadingTexture, onError, resolveActiveRasterTarget, selectedPath]);
 
   const applyImageAdjustments = useCallback(
     async (source: HTMLCanvasElement, adjustments: ImageAdjustments) => {
       if (!selectedPath || isLoadingTexture) return;
 
-      if (viewMode === "net") {
-        const buf = netBuffersRef.current.get(selectedPath);
-        if (!buf) return;
-        captureNetBeforeSnapshots();
-        const faceH =
-          buf.height >= buf.width * 2 && buf.height % buf.width === 0
-            ? buf.width
-            : buf.height;
-        const temp = document.createElement("canvas");
-        temp.width = buf.width;
-        temp.height = faceH;
-        renderAdjustedImageToCanvas(source, temp, adjustments);
+      const target = resolveActiveRasterTarget(selectedPath);
+      if (!target) return;
 
-        const bCtx = buf.getContext("2d", { willReadFrequently: true });
-        if (!bCtx) return;
-        bCtx.imageSmoothingEnabled = false;
-        bCtx.clearRect(0, 0, buf.width, faceH);
-        bCtx.drawImage(temp, 0, 0);
-
-        netTouchedPathsRef.current.add(selectedPath);
-        blitAllSlotsToNetCanvas(selectedPath);
-        await commitNetTransaction();
-        onSuccess?.("이미지 조정이 적용되었습니다.");
-        return;
-      }
-
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      renderAdjustedImageToCanvas(source, canvas, adjustments);
-      await commitSingleSnapshot();
+      if (viewMode === "net") captureNetBeforeSnapshots();
+      renderAdjustedImageToCanvas(source, target.layerCanvas, adjustments);
+      await commitCurrentChange(selectedPath);
       onSuccess?.("이미지 조정이 적용되었습니다.");
     },
     [
-      blitAllSlotsToNetCanvas,
       captureNetBeforeSnapshots,
-      commitNetTransaction,
-      commitSingleSnapshot,
+      commitCurrentChange,
       isLoadingTexture,
       onSuccess,
+      resolveActiveRasterTarget,
       selectedPath,
       viewMode,
     ]
   );
 
-  const renderFreeTransformPreview = useCallback(
-    (source: HTMLCanvasElement, adjustments: ImageAdjustments) => {
-      if (!selectedPath) return;
-      const baseLayer = freeTransformBaseRef.current;
+  // --- PPT Free Transform (Supports both Smart Image Layer & Raster Layer) ---
 
-      if (viewMode === "net") {
-        const buf = netBuffersRef.current.get(selectedPath);
-        if (!buf) return;
-        const faceH =
-          buf.height >= buf.width * 2 && buf.height % buf.width === 0
-            ? buf.width
-            : buf.height;
-        const temp = document.createElement("canvas");
-        temp.width = buf.width;
-        temp.height = faceH;
-        renderAdjustedImageToCanvas(source, temp, adjustments, baseLayer);
-
-        const bCtx = buf.getContext("2d", { willReadFrequently: true });
-        if (!bCtx) return;
-        bCtx.imageSmoothingEnabled = false;
-        bCtx.clearRect(0, 0, buf.width, faceH);
-        bCtx.drawImage(temp, 0, 0);
-        blitAllSlotsToNetCanvas(selectedPath);
-      } else {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        renderAdjustedImageToCanvas(source, canvas, adjustments, baseLayer);
-      }
-
+  const schedulePreviewSync = useCallback(
+    (isLarge: boolean) => {
       if (previewSyncTimerRef.current !== null) {
         window.clearTimeout(previewSyncTimerRef.current);
       }
-      const isLarge = Math.max(source.width, source.height) >= 512;
       previewSyncTimerRef.current = window.setTimeout(
         () => {
           previewSyncTimerRef.current = null;
@@ -1559,65 +1723,47 @@ export function usePixelEditor({
         isLarge ? 70 : 16
       );
     },
-    [blitAllSlotsToNetCanvas, selectedPath, syncLivePreview, viewMode]
+    [syncLivePreview]
   );
 
   const cancelFreeTransform = useCallback(() => {
-    const source = freeTransformSourceRef.current;
-    const restore = freeTransformRestoreRef.current;
     if (previewSyncTimerRef.current !== null) {
       window.clearTimeout(previewSyncTimerRef.current);
       previewSyncTimerRef.current = null;
     }
 
-    if (restore && selectedPath) {
-      if (viewMode === "net") {
-        const buf = netBuffersRef.current.get(selectedPath);
-        const mainCanvas = canvasRef.current;
-        if (buf && mainCanvas) {
-          buf.width = restore.imageData.width;
-          buf.height = restore.imageData.height;
-          const bCtx = buf.getContext("2d", { willReadFrequently: true });
-          bCtx?.putImageData(restore.imageData, 0, 0);
-          const fw = restore.netFaceW ?? restore.imageData.width;
-          const fh = restore.netFaceH ?? restore.imageData.height;
-          netFaceSizeRef.current = { width: fw, height: fh };
-          setNetFaceSize({ width: fw, height: fh });
-          const netW = fw * 4;
-          const netH = fh * 3;
-          mainCanvas.width = netW;
-          mainCanvas.height = netH;
-          updateDimensions(netW, netH);
-          blitAllSlotsToNetCanvas();
-          syncLivePreview();
-        }
-      } else {
-        const canvas = canvasRef.current;
-        const ctx = canvas?.getContext("2d", { willReadFrequently: true });
-        if (canvas && ctx) {
-          canvas.width = restore.width;
-          canvas.height = restore.height;
-          ctx.putImageData(restore.imageData, 0, 0);
-          updateDimensions(restore.width, restore.height);
-          syncLivePreview();
-        }
+    if (selectedPath) {
+      const stack = layerStacksRef.current.get(selectedPath);
+      const active = stack?.layers.find((l) => l.id === stack.activeId);
+      if (
+        active?.kind === "smart-image" &&
+        freeTransformSmartOriginRef.current
+      ) {
+        active.transform = {
+          ...freeTransformSmartOriginRef.current,
+          crop: { ...freeTransformSmartOriginRef.current.crop },
+        };
+        renderStackToTargets(selectedPath);
+        syncLivePreview();
+      } else if (
+        active?.kind === "raster" &&
+        active.canvas &&
+        freeTransformSourceRef.current
+      ) {
+        renderAdjustedImageToCanvas(
+          freeTransformSourceRef.current,
+          active.canvas,
+          DEFAULT_IMAGE_ADJUSTMENTS
+        );
+        renderStackToTargets(selectedPath);
+        syncLivePreview();
       }
-    } else if (source && selectedPath) {
-      renderFreeTransformPreview(source, DEFAULT_IMAGE_ADJUSTMENTS);
     }
 
     freeTransformSourceRef.current = null;
-    freeTransformBaseRef.current = null;
-    freeTransformRestoreRef.current = null;
+    freeTransformSmartOriginRef.current = null;
     setFreeTransformState(null);
-  }, [
-    blitAllSlotsToNetCanvas,
-    renderFreeTransformPreview,
-    selectedPath,
-    syncLivePreview,
-    updateDimensions,
-    viewMode,
-  ]);
+  }, [renderStackToTargets, selectedPath, syncLivePreview]);
 
   const startFreeTransform = useCallback(() => {
     if (!selectedPath || isLoadingTexture) return;
@@ -1626,22 +1772,43 @@ export function usePixelEditor({
       return;
     }
 
-    const source = captureAdjustmentSource();
-    if (!source) return;
+    const stack = layerStacksRef.current.get(selectedPath);
+    if (!stack) return;
+    const active = stack.layers.find((l) => l.id === stack.activeId);
+    if (!active) return;
 
-    if (viewMode === "net") {
-      captureNetBeforeSnapshots();
+    if (active.kind === "smart-image" && active.transform) {
+      if (viewMode === "net") captureNetBeforeSnapshots();
+      freeTransformSmartOriginRef.current = {
+        ...active.transform,
+        crop: { ...active.transform.crop },
+      };
+      freeTransformSourceRef.current = null;
+      setFreeTransformState({
+        contextKey: `${selectedPath}::${viewMode}`,
+        adjustments: {
+          ...DEFAULT_IMAGE_ADJUSTMENTS,
+          offsetX: active.transform.offsetX,
+          offsetY: active.transform.offsetY,
+          scale: active.transform.scale,
+          rotation: active.transform.rotation,
+          smooth: active.transform.smooth,
+        },
+      });
+      return;
     }
-    freeTransformBaseRef.current = null;
-    freeTransformRestoreRef.current = null;
-    freeTransformSourceRef.current = source;
-    setFreeTransformState({
-      contextKey: `${selectedPath}::${viewMode}`,
-      adjustments: { ...DEFAULT_IMAGE_ADJUSTMENTS },
-    });
+
+    if (active.kind === "raster" && active.canvas) {
+      if (viewMode === "net") captureNetBeforeSnapshots();
+      freeTransformSourceRef.current = cloneCanvas(active.canvas);
+      freeTransformSmartOriginRef.current = null;
+      setFreeTransformState({
+        contextKey: `${selectedPath}::${viewMode}`,
+        adjustments: { ...DEFAULT_IMAGE_ADJUSTMENTS },
+      });
+    }
   }, [
     cancelFreeTransform,
-    captureAdjustmentSource,
     captureNetBeforeSnapshots,
     isLoadingTexture,
     selectedPath,
@@ -1650,83 +1817,89 @@ export function usePixelEditor({
 
   const updateFreeTransform = useCallback(
     (next: ImageAdjustments) => {
-      const source = freeTransformSourceRef.current;
-      if (!source || !selectedPath) return;
+      if (!selectedPath) return;
+      const stack = layerStacksRef.current.get(selectedPath);
+      if (!stack) return;
+      const active = stack.layers.find((l) => l.id === stack.activeId);
+      if (!active) return;
+
       setFreeTransformState({
         contextKey: `${selectedPath}::${viewMode}`,
         adjustments: next,
       });
-      renderFreeTransformPreview(source, next);
+
+      if (active.kind === "smart-image" && active.transform) {
+        active.transform = {
+          ...active.transform,
+          offsetX: next.offsetX,
+          offsetY: next.offsetY,
+          scale: next.scale,
+          rotation: next.rotation,
+          smooth: next.smooth,
+        };
+        syncLayerUiState(selectedPath);
+        schedulePreviewSync(true);
+        return;
+      }
+
+      const source = freeTransformSourceRef.current;
+      if (active.kind === "raster" && active.canvas && source) {
+        renderAdjustedImageToCanvas(source, active.canvas, next);
+        renderStackToTargets(selectedPath);
+        schedulePreviewSync(Math.max(source.width, source.height) >= 512);
+      }
     },
-    [renderFreeTransformPreview, selectedPath, viewMode]
+    [
+      renderStackToTargets,
+      schedulePreviewSync,
+      selectedPath,
+      syncLayerUiState,
+      viewMode,
+    ]
   );
 
   const applyFreeTransform = useCallback(async () => {
-    const source = freeTransformSourceRef.current;
-    const baseLayer = freeTransformBaseRef.current;
     const current = freeTransformStateRef.current;
-    if (!source || !current || !selectedPath || isLoadingTexture) return;
+    if (!current || !selectedPath || isLoadingTexture) return;
 
     if (previewSyncTimerRef.current !== null) {
       window.clearTimeout(previewSyncTimerRef.current);
       previewSyncTimerRef.current = null;
     }
 
-    if (viewMode === "net") {
-      const buf = netBuffersRef.current.get(selectedPath);
-      if (!buf) return;
-      const faceH =
-        buf.height >= buf.width * 2 && buf.height % buf.width === 0
-          ? buf.width
-          : buf.height;
-      const temp = document.createElement("canvas");
-      temp.width = buf.width;
-      temp.height = faceH;
-      renderAdjustedImageToCanvas(source, temp, current, baseLayer);
+    const stack = layerStacksRef.current.get(selectedPath);
+    const active = stack?.layers.find((l) => l.id === stack.activeId);
+    if (!stack || !active) return;
 
-      const bCtx = buf.getContext("2d", { willReadFrequently: true });
-      if (!bCtx) return;
-      bCtx.imageSmoothingEnabled = false;
-      bCtx.clearRect(0, 0, buf.width, faceH);
-      bCtx.drawImage(temp, 0, 0);
-
-      netTouchedPathsRef.current.add(selectedPath);
-      blitAllSlotsToNetCanvas(selectedPath);
-      freeTransformSourceRef.current = null;
-      freeTransformBaseRef.current = null;
-      freeTransformRestoreRef.current = null;
-      setFreeTransformState(null);
-      await commitNetTransaction();
-      onSuccess?.(
-        baseLayer
-          ? "기존 텍스처 위에 사진 추가가 적용되었습니다."
-          : "이미지 위치·크기·회전 조정이 적용되었습니다."
+    if (active.kind === "smart-image" && active.transform) {
+      active.transform = {
+        ...active.transform,
+        offsetX: current.offsetX,
+        offsetY: current.offsetY,
+        scale: current.scale,
+        rotation: current.rotation,
+        smooth: current.smooth,
+      };
+    } else if (
+      active.kind === "raster" &&
+      active.canvas &&
+      freeTransformSourceRef.current
+    ) {
+      renderAdjustedImageToCanvas(
+        freeTransformSourceRef.current,
+        active.canvas,
+        current
       );
-      return;
     }
 
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    renderAdjustedImageToCanvas(source, canvas, current, baseLayer);
     freeTransformSourceRef.current = null;
-    freeTransformBaseRef.current = null;
-    freeTransformRestoreRef.current = null;
+    freeTransformSmartOriginRef.current = null;
     setFreeTransformState(null);
-    await commitSingleSnapshot();
-    onSuccess?.(
-      baseLayer
-        ? "기존 텍스처 위에 사진 추가가 적용되었습니다."
-        : "이미지 위치·크기·회전 조정이 적용되었습니다."
-    );
-  }, [
-    blitAllSlotsToNetCanvas,
-    commitNetTransaction,
-    commitSingleSnapshot,
-    isLoadingTexture,
-    onSuccess,
-    selectedPath,
-    viewMode,
-  ]);
+    await commitCurrentChange(selectedPath);
+    onSuccess?.("이미지 위치·크기·회전 조정이 적용되었습니다.");
+  }, [commitCurrentChange, isLoadingTexture, onSuccess, selectedPath]);
+
+  // --- Non-Destructive Crop for Smart Image OR Raster Crop ---
 
   const cancelCrop = useCallback(() => {
     setCropState(null);
@@ -1739,15 +1912,22 @@ export function usePixelEditor({
       return;
     }
 
-    const baseW =
-      viewMode === "net"
-        ? netFaceSizeRef.current.width
-        : canvasRef.current?.width || 16;
-    const baseH =
-      viewMode === "net"
-        ? netFaceSizeRef.current.height
-        : canvasRef.current?.height || 16;
+    const stack = layerStacksRef.current.get(selectedPath);
+    if (!stack) return;
+    const active = stack.layers.find((l) => l.id === stack.activeId);
 
+    if (active?.kind === "smart-image" && active.transform) {
+      setCropState({
+        contextKey: `${selectedPath}::${viewMode}`,
+        rect: { ...active.transform.crop },
+      });
+      return;
+    }
+
+    const baseW =
+      viewMode === "net" ? netFaceSizeRef.current.width : stack.width;
+    const baseH =
+      viewMode === "net" ? netFaceSizeRef.current.height : stack.height;
     const marginX = Math.max(1, Math.floor(baseW * 0.1));
     const marginY = Math.max(1, Math.floor(baseH * 0.1));
     const rect: CropRect =
@@ -1781,73 +1961,91 @@ export function usePixelEditor({
     async (mode: "trim" | "mask") => {
       const rect = cropRectRef.current;
       if (!rect || !selectedPath || isLoadingTexture) return;
+      const stack = layerStacksRef.current.get(selectedPath);
+      if (!stack) return;
+      const active = stack.layers.find((l) => l.id === stack.activeId);
 
-      if (viewMode === "net") {
-        const buf = netBuffersRef.current.get(selectedPath);
-        const mainCanvas = canvasRef.current;
-        if (!buf || !mainCanvas) return;
-
-        captureNetBeforeSnapshots();
-        const { width: fw, height: fh } = netFaceSizeRef.current;
-        const faceH =
-          buf.height >= buf.width * 2 && buf.height % buf.width === 0
-            ? buf.width
-            : buf.height;
-        const scaleX = buf.width / Math.max(1, fw);
-        const scaleY = faceH / Math.max(1, fh);
-
-        const nextSize = cropCanvasPixels(
-          buf,
-          {
-            x: rect.x * scaleX,
-            y: rect.y * scaleY,
-            width: rect.width * scaleX,
-            height: rect.height * scaleY,
-          },
-          mode
-        );
-
-        if (mode === "trim") {
-          netFaceSizeRef.current = nextSize;
-          setNetFaceSize(nextSize);
-          const netW = nextSize.width * 4;
-          const netH = nextSize.height * 3;
-          mainCanvas.width = netW;
-          mainCanvas.height = netH;
-          updateDimensions(netW, netH);
-        }
-
-        netTouchedPathsRef.current.add(selectedPath);
-        blitAllSlotsToNetCanvas(selectedPath);
+      // 스마트 이미지 레이어: 원본 픽셀 손실 없이 transform.crop만 갱신 (비파괴 크롭!)
+      if (active?.kind === "smart-image" && active.transform) {
+        if (viewMode === "net") captureNetBeforeSnapshots();
+        const natW = Math.max(1, active.naturalWidth || rect.width);
+        const natH = Math.max(1, active.naturalHeight || rect.height);
+        const cx = Math.max(0, Math.min(natW - 1, Math.round(rect.x)));
+        const cy = Math.max(0, Math.min(natH - 1, Math.round(rect.y)));
+        const cw = Math.max(1, Math.min(natW - cx, Math.round(rect.width)));
+        const ch = Math.max(1, Math.min(natH - cy, Math.round(rect.height)));
+        active.transform = {
+          ...active.transform,
+          crop: { x: cx, y: cy, width: cw, height: ch },
+        };
         setCropState(null);
-        await commitNetTransaction();
+        await commitCurrentChange(selectedPath);
         onSuccess?.(
-          mode === "trim"
-            ? `선택 영역(${nextSize.width}×${nextSize.height})으로 잘랐습니다.`
-            : "선택 영역 바깥을 투명하게 정리했습니다."
+          `이미지 레이어가 비파괴 영역(${cw}×${ch})으로 잘렸습니다. (원본 화질 유지)`
         );
         return;
       }
 
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const nextSize = cropCanvasPixels(canvas, rect, mode);
-      if (mode === "trim") {
-        updateDimensions(nextSize.width, nextSize.height);
+      if (viewMode === "net") captureNetBeforeSnapshots();
+
+      const scaleX =
+        viewMode === "net"
+          ? stack.width / Math.max(1, netFaceSizeRef.current.width)
+          : 1;
+      const scaleY =
+        viewMode === "net"
+          ? (isAnimatedStripDimensions(stack.width, stack.height)
+              ? stack.width
+              : stack.height) / Math.max(1, netFaceSizeRef.current.height)
+          : 1;
+
+      const scaledRect: CropRect = {
+        x: Math.round(rect.x * scaleX),
+        y: Math.round(rect.y * scaleY),
+        width: Math.max(1, Math.round(rect.width * scaleX)),
+        height: Math.max(1, Math.round(rect.height * scaleY)),
+      };
+
+      if (mode === "mask") {
+        if (active?.kind === "raster" && active.canvas) {
+          cropCanvasPixels(active.canvas, scaledRect, "mask");
+        }
+        setCropState(null);
+        await commitCurrentChange(selectedPath);
+        onSuccess?.("선택 영역 바깥을 투명하게 정리했습니다.");
+        return;
       }
+
+      let nextW = stack.width;
+      let nextH = stack.height;
+      for (const layer of stack.layers) {
+        if (layer.kind === "raster" && layer.canvas) {
+          const size = cropCanvasPixels(layer.canvas, scaledRect, "trim");
+          nextW = size.width;
+          nextH = size.height;
+        }
+      }
+      stack.width = nextW;
+      stack.height = nextH;
+
+      if (viewMode === "net") {
+        const mainCanvas = canvasRef.current;
+        netFaceSizeRef.current = { width: nextW, height: nextH };
+        setNetFaceSize({ width: nextW, height: nextH });
+        if (mainCanvas) {
+          mainCanvas.width = nextW * 4;
+          mainCanvas.height = nextH * 3;
+          updateDimensions(mainCanvas.width, mainCanvas.height);
+        }
+      }
+
       setCropState(null);
-      await commitSingleSnapshot();
-      onSuccess?.(
-        mode === "trim"
-          ? `선택 영역(${nextSize.width}×${nextSize.height})으로 잘랐습니다.`
-          : "선택 영역 바깥을 투명하게 정리했습니다."
-      );
+      await commitCurrentChange(selectedPath);
+      onSuccess?.(`선택 영역(${nextW}×${nextH})으로 잘랐습니다.`);
     },
     [
-      blitAllSlotsToNetCanvas,
       captureNetBeforeSnapshots,
-      commitNetTransaction,
-      commitSingleSnapshot,
+      commitCurrentChange,
       isLoadingTexture,
       onSuccess,
       selectedPath,
@@ -1856,11 +2054,173 @@ export function usePixelEditor({
     ]
   );
 
+  // --- Undo / Redo across Multi-Layer & Smart Image Stacks ---
+
+  const undo = useCallback(async () => {
+    if (viewMode === "net") {
+      const nh = netHistoryRef.current.get(netKeyRef.current);
+      if (!nh || nh.index < 0) return;
+
+      const transaction = nh.stack[nh.index];
+      nh.index -= 1;
+
+      const updates: { path: string; blob: Blob }[] = [];
+      let restoredPrimarySize: { width: number; height: number } | null = null;
+      for (const change of transaction) {
+        const restored = cloneLayerStackEntry(change.before);
+        layerStacksRef.current.set(change.path, restored);
+
+        const buf = netBuffersRef.current.get(change.path);
+        if (buf) {
+          buf.width = restored.width;
+          buf.height = restored.height;
+          compositeLayersToCanvas(restored.layers, buf, { includeSmart: false });
+        }
+
+        if (change.path === selectedPath) {
+          restoredPrimarySize = {
+            width: restored.width,
+            height: isAnimatedStripDimensions(restored.width, restored.height)
+              ? restored.width
+              : restored.height,
+          };
+        }
+
+        const ph = perPathHistoryRef.current.get(change.path);
+        if (ph && ph.index > 0) ph.index -= 1;
+
+        const flat = renderFlattenedCanvasFromStack(restored);
+        updates.push({ path: change.path, blob: await canvasToPngBlob(flat) });
+      }
+
+      const mainCanvas = canvasRef.current;
+      if (restoredPrimarySize && mainCanvas) {
+        netFaceSizeRef.current = restoredPrimarySize;
+        setNetFaceSize(restoredPrimarySize);
+        mainCanvas.width = restoredPrimarySize.width * 4;
+        mainCanvas.height = restoredPrimarySize.height * 3;
+        updateDimensions(mainCanvas.width, mainCanvas.height);
+      }
+      blitAllSlotsToNetCanvas();
+      syncLayerUiState(selectedPath);
+      syncHistoryFlags();
+      syncLivePreview();
+      if (updates.length > 0) onCommitTextures(updates);
+      return;
+    }
+
+    if (!selectedPath) return;
+    const ph = perPathHistoryRef.current.get(selectedPath);
+    if (!ph || ph.index <= 0) return;
+
+    ph.index -= 1;
+    const restored = cloneLayerStackEntry(ph.stack[ph.index]);
+    layerStacksRef.current.set(selectedPath, restored);
+    renderStackToTargets(selectedPath);
+    syncHistoryFlags();
+    syncLivePreview();
+
+    const flat = renderFlattenedCanvasFromStack(restored);
+    const blob = await canvasToPngBlob(flat);
+    onCommitTextures([{ path: selectedPath, blob }]);
+  }, [
+    blitAllSlotsToNetCanvas,
+    onCommitTextures,
+    renderStackToTargets,
+    selectedPath,
+    syncHistoryFlags,
+    syncLayerUiState,
+    syncLivePreview,
+    updateDimensions,
+    viewMode,
+  ]);
+
+  const redo = useCallback(async () => {
+    if (viewMode === "net") {
+      const nh = netHistoryRef.current.get(netKeyRef.current);
+      if (!nh || nh.index >= nh.stack.length - 1) return;
+
+      nh.index += 1;
+      const transaction = nh.stack[nh.index];
+
+      const updates: { path: string; blob: Blob }[] = [];
+      let restoredPrimarySize: { width: number; height: number } | null = null;
+      for (const change of transaction) {
+        const restored = cloneLayerStackEntry(change.after);
+        layerStacksRef.current.set(change.path, restored);
+
+        const buf = netBuffersRef.current.get(change.path);
+        if (buf) {
+          buf.width = restored.width;
+          buf.height = restored.height;
+          compositeLayersToCanvas(restored.layers, buf, { includeSmart: false });
+        }
+
+        if (change.path === selectedPath) {
+          restoredPrimarySize = {
+            width: restored.width,
+            height: isAnimatedStripDimensions(restored.width, restored.height)
+              ? restored.width
+              : restored.height,
+          };
+        }
+
+        const ph = perPathHistoryRef.current.get(change.path);
+        if (ph && ph.index < ph.stack.length - 1) ph.index += 1;
+
+        const flat = renderFlattenedCanvasFromStack(restored);
+        updates.push({ path: change.path, blob: await canvasToPngBlob(flat) });
+      }
+
+      const mainCanvas = canvasRef.current;
+      if (restoredPrimarySize && mainCanvas) {
+        netFaceSizeRef.current = restoredPrimarySize;
+        setNetFaceSize(restoredPrimarySize);
+        mainCanvas.width = restoredPrimarySize.width * 4;
+        mainCanvas.height = restoredPrimarySize.height * 3;
+        updateDimensions(mainCanvas.width, mainCanvas.height);
+      }
+      blitAllSlotsToNetCanvas();
+      syncLayerUiState(selectedPath);
+      syncHistoryFlags();
+      syncLivePreview();
+      if (updates.length > 0) onCommitTextures(updates);
+      return;
+    }
+
+    if (!selectedPath) return;
+    const ph = perPathHistoryRef.current.get(selectedPath);
+    if (!ph || ph.index >= ph.stack.length - 1) return;
+
+    ph.index += 1;
+    const restored = cloneLayerStackEntry(ph.stack[ph.index]);
+    layerStacksRef.current.set(selectedPath, restored);
+    renderStackToTargets(selectedPath);
+    syncHistoryFlags();
+    syncLivePreview();
+
+    const flat = renderFlattenedCanvasFromStack(restored);
+    const blob = await canvasToPngBlob(flat);
+    onCommitTextures([{ path: selectedPath, blob }]);
+  }, [
+    blitAllSlotsToNetCanvas,
+    onCommitTextures,
+    renderStackToTargets,
+    selectedPath,
+    syncHistoryFlags,
+    syncLayerUiState,
+    syncLivePreview,
+    updateDimensions,
+    viewMode,
+  ]);
+
   return {
     canvasRef,
     canvasSize,
     netFaceSize,
     netSlots,
+    layers,
+    activeLayerId,
     isLoadingTexture,
     canUndo,
     canRedo,
@@ -1882,6 +2242,15 @@ export function usePixelEditor({
     updateCropRect,
     applyCrop,
     cancelCrop,
+    addLayer,
+    deleteLayer,
+    selectLayer,
+    toggleLayerVisibility,
+    moveLayer,
+    reorderLayer,
+    changeLayerOpacity,
+    rasterizeLayer,
+    mergeLayerDown,
     resetCurrentTexture,
     handlePointerDown,
     handlePointerMove,
