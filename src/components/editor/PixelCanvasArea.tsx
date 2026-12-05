@@ -422,7 +422,7 @@ export function PixelCanvasArea({
       );
       const rawScale = drag.origin.scale * (dist / drag.startRadius);
       const clampedScale = Math.max(
-        0.25,
+        0.1,
         Math.min(4, Math.round(rawScale * 100) / 100)
       );
       onFreeTransformChange({
@@ -979,7 +979,7 @@ export function PixelCanvasArea({
                       key={handle.label}
                       role="slider"
                       aria-label={handle.label}
-                      aria-valuemin={25}
+                      aria-valuemin={10}
                       aria-valuemax={400}
                       aria-valuenow={Math.round(freeTransform.scale * 100)}
                       tabIndex={-1}
@@ -1205,7 +1205,7 @@ export function PixelCanvasArea({
               <input
                 id="main-ft-scale"
                 type="range"
-                min={25}
+                min={10}
                 max={400}
                 value={Math.round(freeTransform.scale * 100)}
                 aria-valuetext={`${Math.round(freeTransform.scale * 100)}%`}

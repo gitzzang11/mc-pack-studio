@@ -22,7 +22,7 @@ const TOOL_NAMES: Record<EditorTool, string> = {
   fill: "채우기 (Fill)",
   picker: "스포이드 (Picker)",
   image_import: "사진 픽셀화 (도트)",
-  image_add: "사진 추가 (HD)",
+  image_add: "사진 추가 (겹침)",
 };
 
 export const StatusBar = memo(function StatusBar({

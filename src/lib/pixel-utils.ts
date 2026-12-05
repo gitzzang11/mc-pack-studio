@@ -501,13 +501,18 @@ function hslToRgbNormalized(
 export function renderAdjustedImageToCanvas(
   source: HTMLCanvasElement,
   target: HTMLCanvasElement,
-  adj: ImageAdjustments
+  adj: ImageAdjustments,
+  baseBackground?: HTMLCanvasElement | null
 ): void {
   const ctx = target.getContext("2d", { willReadFrequently: true });
   if (!ctx || target.width <= 0 || target.height <= 0) return;
 
   ctx.save();
   ctx.clearRect(0, 0, target.width, target.height);
+  if (baseBackground) {
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(baseBackground, 0, 0, target.width, target.height);
+  }
   ctx.imageSmoothingEnabled = adj.smooth;
   if (adj.smooth) {
     ctx.imageSmoothingQuality = "high";

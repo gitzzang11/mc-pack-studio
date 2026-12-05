@@ -101,9 +101,9 @@ const TOOLS: {
   {
     id: "image_add",
     label: "📷 사진 추가",
-    shortcut: "HD",
+    shortcut: "겹침",
     description:
-      "시트 비율을 유지한 고화질 캔버스 안에 사진 비율 그대로 삽입",
+      "기존 텍스처를 그대로 두고 위에 사진을 추가해 위치·크기·회전 조절",
     icon: ImagePlus,
   },
 ];

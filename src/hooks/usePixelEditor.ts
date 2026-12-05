@@ -132,6 +132,14 @@ export function usePixelEditor({
   const lastPixelRef = useRef<CursorPosition | null>(null);
   const hasDrawnRef = useRef(false);
   const freeTransformSourceRef = useRef<HTMLCanvasElement | null>(null);
+  const freeTransformBaseRef = useRef<HTMLCanvasElement | null>(null);
+  const freeTransformRestoreRef = useRef<{
+    width: number;
+    height: number;
+    imageData: ImageData;
+    netFaceW?: number;
+    netFaceH?: number;
+  } | null>(null);
   const freeTransformStateRef = useRef<ImageAdjustments | null>(null);
   const cropRectRef = useRef<CropRect | null>(null);
   const previewSyncTimerRef = useRef<number | null>(null);
@@ -172,6 +180,8 @@ export function usePixelEditor({
 
   useEffect(() => {
     freeTransformSourceRef.current = null;
+    freeTransformBaseRef.current = null;
+    freeTransformRestoreRef.current = null;
   }, [selectedPath, viewMode, zipInstance]);
 
   // 새 리소스팩이 로드될 때만 히스토리 초기화
@@ -1060,33 +1070,86 @@ export function usePixelEditor({
           const { targetW, targetH, drawX, drawY, drawW, drawH } =
             computeSheetTargetAndFit(baseW, baseH);
 
-          if (buf.width !== targetW || buf.height !== targetH) {
-            buf.width = targetW;
-            buf.height = targetH;
-            netFaceSizeRef.current = { width: targetW, height: targetH };
-            setNetFaceSize({ width: targetW, height: targetH });
-
-            const netW = targetW * 4;
-            const netH = targetH * 3;
-            mainCanvas.width = netW;
-            mainCanvas.height = netH;
-            updateDimensions(netW, netH);
-          }
-
-          bCtx.imageSmoothingEnabled = isHd;
           if (isHd) {
-            bCtx.imageSmoothingQuality = "high";
+            const restoreImageData = cloneImageData(
+              bCtx.getImageData(0, 0, buf.width, buf.height)
+            );
+            const baseLayer = document.createElement("canvas");
+            baseLayer.width = targetW;
+            baseLayer.height = targetH;
+            const baseCtx = baseLayer.getContext("2d");
+            if (!baseCtx) return false;
+            baseCtx.imageSmoothingEnabled = false;
+            baseCtx.drawImage(buf, 0, 0, baseW, baseH, 0, 0, targetW, targetH);
+
+            const overlayLayer = document.createElement("canvas");
+            overlayLayer.width = targetW;
+            overlayLayer.height = targetH;
+            const ovCtx = overlayLayer.getContext("2d");
+            if (!ovCtx) return false;
+            ovCtx.imageSmoothingEnabled = true;
+            ovCtx.imageSmoothingQuality = "high";
+            ovCtx.drawImage(img, drawX, drawY, drawW, drawH);
+
+            if (buf.width !== targetW || buf.height !== targetH) {
+              buf.width = targetW;
+              buf.height = targetH;
+              netFaceSizeRef.current = { width: targetW, height: targetH };
+              setNetFaceSize({ width: targetW, height: targetH });
+
+              const netW = targetW * 4;
+              const netH = targetH * 3;
+              mainCanvas.width = netW;
+              mainCanvas.height = netH;
+              updateDimensions(netW, netH);
+            }
+
+            const initialAdjustments: ImageAdjustments = {
+              ...DEFAULT_IMAGE_ADJUSTMENTS,
+              scale: 0.7,
+              smooth: true,
+            };
+            freeTransformBaseRef.current = baseLayer;
+            freeTransformSourceRef.current = overlayLayer;
+            freeTransformRestoreRef.current = {
+              width: buf.width === targetW ? baseW : restoreImageData.width,
+              height: restoreImageData.height,
+              imageData: restoreImageData,
+              netFaceW: baseW,
+              netFaceH: baseH,
+            };
+            setFreeTransformState({
+              contextKey: `${selectedPath}::${viewMode}`,
+              adjustments: initialAdjustments,
+            });
+
+            const comp = document.createElement("canvas");
+            comp.width = targetW;
+            comp.height = targetH;
+            renderAdjustedImageToCanvas(
+              overlayLayer,
+              comp,
+              initialAdjustments,
+              baseLayer
+            );
+            bCtx.imageSmoothingEnabled = false;
+            bCtx.clearRect(0, 0, targetW, targetH);
+            bCtx.drawImage(comp, 0, 0);
+            blitAllSlotsToNetCanvas(selectedPath);
+            syncLivePreview();
+            onSuccess?.(
+              `기존 텍스처 위에 사진(${targetW}×${targetH})이 추가되었습니다. 위치·크기를 맞춘 뒤 적용을 누르세요.`
+            );
+            return true;
           }
+
+          bCtx.imageSmoothingEnabled = false;
           bCtx.clearRect(0, 0, targetW, targetH);
           bCtx.drawImage(img, drawX, drawY, drawW, drawH);
           netTouchedPathsRef.current.add(selectedPath);
           blitAllSlotsToNetCanvas(selectedPath);
           await commitNetTransaction();
-          onSuccess?.(
-            isHd
-              ? `사진이 시트 비율(${targetW}×${targetH}) 고화질로 적용되었습니다.`
-              : "사진이 픽셀화되어 적용되었습니다."
-          );
+          onSuccess?.("사진이 픽셀화되어 적용되었습니다.");
           return true;
         }
 
@@ -1099,24 +1162,67 @@ export function usePixelEditor({
         const { targetW, targetH, drawX, drawY, drawW, drawH } =
           computeSheetTargetAndFit(curW, curH);
 
-        if (canvas.width !== targetW || canvas.height !== targetH) {
-          canvas.width = targetW;
-          canvas.height = targetH;
-          updateDimensions(targetW, targetH);
+        if (isHd) {
+          const restoreImageData = cloneImageData(
+            ctx.getImageData(0, 0, curW, curH)
+          );
+          const baseLayer = document.createElement("canvas");
+          baseLayer.width = targetW;
+          baseLayer.height = targetH;
+          const baseCtx = baseLayer.getContext("2d");
+          if (!baseCtx) return false;
+          baseCtx.imageSmoothingEnabled = false;
+          baseCtx.drawImage(canvas, 0, 0, targetW, targetH);
+
+          const overlayLayer = document.createElement("canvas");
+          overlayLayer.width = targetW;
+          overlayLayer.height = targetH;
+          const ovCtx = overlayLayer.getContext("2d");
+          if (!ovCtx) return false;
+          ovCtx.imageSmoothingEnabled = true;
+          ovCtx.imageSmoothingQuality = "high";
+          ovCtx.drawImage(img, drawX, drawY, drawW, drawH);
+
+          if (canvas.width !== targetW || canvas.height !== targetH) {
+            canvas.width = targetW;
+            canvas.height = targetH;
+            updateDimensions(targetW, targetH);
+          }
+
+          const initialAdjustments: ImageAdjustments = {
+            ...DEFAULT_IMAGE_ADJUSTMENTS,
+            scale: 0.7,
+            smooth: true,
+          };
+          freeTransformBaseRef.current = baseLayer;
+          freeTransformSourceRef.current = overlayLayer;
+          freeTransformRestoreRef.current = {
+            width: curW,
+            height: curH,
+            imageData: restoreImageData,
+          };
+          setFreeTransformState({
+            contextKey: `${selectedPath}::${viewMode}`,
+            adjustments: initialAdjustments,
+          });
+          renderAdjustedImageToCanvas(
+            overlayLayer,
+            canvas,
+            initialAdjustments,
+            baseLayer
+          );
+          syncLivePreview();
+          onSuccess?.(
+            `기존 텍스처 위에 사진(${targetW}×${targetH})이 추가되었습니다. 위치·크기를 맞춘 뒤 적용을 누르세요.`
+          );
+          return true;
         }
 
-        ctx.imageSmoothingEnabled = isHd;
-        if (isHd) {
-          ctx.imageSmoothingQuality = "high";
-        }
+        ctx.imageSmoothingEnabled = false;
         ctx.clearRect(0, 0, targetW, targetH);
         ctx.drawImage(img, drawX, drawY, drawW, drawH);
         await commitSingleSnapshot();
-        onSuccess?.(
-          isHd
-            ? `사진이 시트 비율(${targetW}×${targetH}) 고화질로 적용되었습니다.`
-            : "사진이 픽셀화되어 적용되었습니다."
-        );
+        onSuccess?.("사진이 픽셀화되어 적용되었습니다.");
         return true;
       } catch (error) {
         const message =
@@ -1138,6 +1244,7 @@ export function usePixelEditor({
       onError,
       onSuccess,
       selectedPath,
+      syncLivePreview,
       updateDimensions,
       viewMode,
     ]
@@ -1414,6 +1521,7 @@ export function usePixelEditor({
   const renderFreeTransformPreview = useCallback(
     (source: HTMLCanvasElement, adjustments: ImageAdjustments) => {
       if (!selectedPath) return;
+      const baseLayer = freeTransformBaseRef.current;
 
       if (viewMode === "net") {
         const buf = netBuffersRef.current.get(selectedPath);
@@ -1425,7 +1533,7 @@ export function usePixelEditor({
         const temp = document.createElement("canvas");
         temp.width = buf.width;
         temp.height = faceH;
-        renderAdjustedImageToCanvas(source, temp, adjustments);
+        renderAdjustedImageToCanvas(source, temp, adjustments, baseLayer);
 
         const bCtx = buf.getContext("2d", { willReadFrequently: true });
         if (!bCtx) return;
@@ -1436,7 +1544,7 @@ export function usePixelEditor({
       } else {
         const canvas = canvasRef.current;
         if (!canvas) return;
-        renderAdjustedImageToCanvas(source, canvas, adjustments);
+        renderAdjustedImageToCanvas(source, canvas, adjustments, baseLayer);
       }
 
       if (previewSyncTimerRef.current !== null) {
@@ -1456,16 +1564,60 @@ export function usePixelEditor({
 
   const cancelFreeTransform = useCallback(() => {
     const source = freeTransformSourceRef.current;
+    const restore = freeTransformRestoreRef.current;
     if (previewSyncTimerRef.current !== null) {
       window.clearTimeout(previewSyncTimerRef.current);
       previewSyncTimerRef.current = null;
     }
-    if (source && selectedPath) {
+
+    if (restore && selectedPath) {
+      if (viewMode === "net") {
+        const buf = netBuffersRef.current.get(selectedPath);
+        const mainCanvas = canvasRef.current;
+        if (buf && mainCanvas) {
+          buf.width = restore.imageData.width;
+          buf.height = restore.imageData.height;
+          const bCtx = buf.getContext("2d", { willReadFrequently: true });
+          bCtx?.putImageData(restore.imageData, 0, 0);
+          const fw = restore.netFaceW ?? restore.imageData.width;
+          const fh = restore.netFaceH ?? restore.imageData.height;
+          netFaceSizeRef.current = { width: fw, height: fh };
+          setNetFaceSize({ width: fw, height: fh });
+          const netW = fw * 4;
+          const netH = fh * 3;
+          mainCanvas.width = netW;
+          mainCanvas.height = netH;
+          updateDimensions(netW, netH);
+          blitAllSlotsToNetCanvas();
+          syncLivePreview();
+        }
+      } else {
+        const canvas = canvasRef.current;
+        const ctx = canvas?.getContext("2d", { willReadFrequently: true });
+        if (canvas && ctx) {
+          canvas.width = restore.width;
+          canvas.height = restore.height;
+          ctx.putImageData(restore.imageData, 0, 0);
+          updateDimensions(restore.width, restore.height);
+          syncLivePreview();
+        }
+      }
+    } else if (source && selectedPath) {
       renderFreeTransformPreview(source, DEFAULT_IMAGE_ADJUSTMENTS);
     }
+
     freeTransformSourceRef.current = null;
+    freeTransformBaseRef.current = null;
+    freeTransformRestoreRef.current = null;
     setFreeTransformState(null);
-  }, [renderFreeTransformPreview, selectedPath]);
+  }, [
+    blitAllSlotsToNetCanvas,
+    renderFreeTransformPreview,
+    selectedPath,
+    syncLivePreview,
+    updateDimensions,
+    viewMode,
+  ]);
 
   const startFreeTransform = useCallback(() => {
     if (!selectedPath || isLoadingTexture) return;
@@ -1480,6 +1632,8 @@ export function usePixelEditor({
     if (viewMode === "net") {
       captureNetBeforeSnapshots();
     }
+    freeTransformBaseRef.current = null;
+    freeTransformRestoreRef.current = null;
     freeTransformSourceRef.current = source;
     setFreeTransformState({
       contextKey: `${selectedPath}::${viewMode}`,
@@ -1509,6 +1663,7 @@ export function usePixelEditor({
 
   const applyFreeTransform = useCallback(async () => {
     const source = freeTransformSourceRef.current;
+    const baseLayer = freeTransformBaseRef.current;
     const current = freeTransformStateRef.current;
     if (!source || !current || !selectedPath || isLoadingTexture) return;
 
@@ -1527,7 +1682,7 @@ export function usePixelEditor({
       const temp = document.createElement("canvas");
       temp.width = buf.width;
       temp.height = faceH;
-      renderAdjustedImageToCanvas(source, temp, current);
+      renderAdjustedImageToCanvas(source, temp, current, baseLayer);
 
       const bCtx = buf.getContext("2d", { willReadFrequently: true });
       if (!bCtx) return;
@@ -1538,19 +1693,31 @@ export function usePixelEditor({
       netTouchedPathsRef.current.add(selectedPath);
       blitAllSlotsToNetCanvas(selectedPath);
       freeTransformSourceRef.current = null;
+      freeTransformBaseRef.current = null;
+      freeTransformRestoreRef.current = null;
       setFreeTransformState(null);
       await commitNetTransaction();
-      onSuccess?.("이미지 위치·크기·회전 조정이 적용되었습니다.");
+      onSuccess?.(
+        baseLayer
+          ? "기존 텍스처 위에 사진 추가가 적용되었습니다."
+          : "이미지 위치·크기·회전 조정이 적용되었습니다."
+      );
       return;
     }
 
     const canvas = canvasRef.current;
     if (!canvas) return;
-    renderAdjustedImageToCanvas(source, canvas, current);
+    renderAdjustedImageToCanvas(source, canvas, current, baseLayer);
     freeTransformSourceRef.current = null;
+    freeTransformBaseRef.current = null;
+    freeTransformRestoreRef.current = null;
     setFreeTransformState(null);
     await commitSingleSnapshot();
-    onSuccess?.("이미지 위치·크기·회전 조정이 적용되었습니다.");
+    onSuccess?.(
+      baseLayer
+        ? "기존 텍스처 위에 사진 추가가 적용되었습니다."
+        : "이미지 위치·크기·회전 조정이 적용되었습니다."
+    );
   }, [
     blitAllSlotsToNetCanvas,
     commitNetTransaction,
