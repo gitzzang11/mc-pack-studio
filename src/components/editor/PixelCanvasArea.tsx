@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Box,
   Check,
+  Crop,
   Grid3X3,
   ImageIcon,
   Layers,
@@ -20,6 +21,8 @@ import type { SheetUvGuideRegion } from "@/lib/sheet-guide";
 import {
   DEFAULT_IMAGE_ADJUSTMENTS,
   type CanvasViewMode,
+  type CropAspectMode,
+  type CropRect,
   type EditorTool,
   type ImageAdjustments,
   type NetFaceSlot,
@@ -44,6 +47,7 @@ interface PixelCanvasAreaProps {
   isLoadingTexture: boolean;
   canvasSize: { width: number; height: number };
   freeTransform?: ImageAdjustments | null;
+  cropRect?: CropRect | null;
   onViewModeChange: (mode: CanvasViewMode) => void;
   onZoomChange: (nextZoom: number) => void;
   onToggleGrid: () => void;
@@ -51,6 +55,9 @@ interface PixelCanvasAreaProps {
   onFreeTransformChange?: (next: ImageAdjustments) => void;
   onApplyFreeTransform?: () => void;
   onCancelFreeTransform?: () => void;
+  onCropRectChange?: (next: CropRect) => void;
+  onApplyCrop?: (mode: "trim" | "mask") => void;
+  onCancelCrop?: () => void;
   onPointerDown: (event: React.PointerEvent<HTMLCanvasElement>) => void;
   onPointerMove: (event: React.PointerEvent<HTMLCanvasElement>) => void;
   onPointerUp: () => void;
@@ -85,6 +92,7 @@ export function PixelCanvasArea({
   isLoadingTexture,
   canvasSize,
   freeTransform = null,
+  cropRect = null,
   onViewModeChange,
   onZoomChange,
   onToggleGrid,
@@ -92,6 +100,9 @@ export function PixelCanvasArea({
   onFreeTransformChange,
   onApplyFreeTransform,
   onCancelFreeTransform,
+  onCropRectChange,
+  onApplyCrop,
+  onCancelCrop,
   onPointerDown,
   onPointerMove,
   onPointerUp,
@@ -111,6 +122,15 @@ export function PixelCanvasArea({
     targetWidth: number;
     targetHeight: number;
     origin: ImageAdjustments;
+  } | null>(null);
+  const [cropAspect, setCropAspect] = useState<CropAspectMode>("free");
+  const cropDragRef = useRef<{
+    handle: "move" | "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+    startX: number;
+    startY: number;
+    maxW: number;
+    maxH: number;
+    origin: CropRect;
   } | null>(null);
 
   const pendingDeltaYRef = useRef(0);
@@ -281,25 +301,41 @@ export function PixelCanvasArea({
   const displayHeight = canvasSize.height * zoom;
 
   const isFreeTransformActive = Boolean(freeTransform && selectedPath);
+  const isCropActive = Boolean(cropRect && selectedPath);
 
   useEffect(() => {
-    if (!isFreeTransformActive) return;
+    if (!isFreeTransformActive && !isCropActive) return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        onCancelFreeTransform?.();
+        if (isCropActive) {
+          onCancelCrop?.();
+        } else {
+          onCancelFreeTransform?.();
+        }
       } else if (event.key === "Enter") {
         const target = event.target as HTMLElement | null;
         if (target && target.tagName === "BUTTON") return;
         event.preventDefault();
-        onApplyFreeTransform?.();
+        if (isCropActive) {
+          onApplyCrop?.("trim");
+        } else {
+          onApplyFreeTransform?.();
+        }
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isFreeTransformActive, onApplyFreeTransform, onCancelFreeTransform]);
+  }, [
+    isCropActive,
+    isFreeTransformActive,
+    onApplyCrop,
+    onApplyFreeTransform,
+    onCancelCrop,
+    onCancelFreeTransform,
+  ]);
 
   const transformBox = (() => {
     if (!freeTransform || !selectedPath) return null;
@@ -416,6 +452,144 @@ export function PixelCanvasArea({
 
   const endTransformDrag = () => {
     transformDragRef.current = null;
+  };
+
+  const cropTargetMeta = (() => {
+    if (!cropRect || !selectedPath) return null;
+    if (viewMode === "net") {
+      const slot = netSlots.find((s) => s.path === selectedPath);
+      if (!slot) return null;
+      return {
+        offsetX: slot.col * netFaceSize.width * zoom,
+        offsetY: slot.row * netFaceSize.height * zoom,
+        maxW: netFaceSize.width,
+        maxH: netFaceSize.height,
+        areaPxW: netFaceSize.width * zoom,
+        areaPxH: netFaceSize.height * zoom,
+      };
+    }
+    return {
+      offsetX: 0,
+      offsetY: 0,
+      maxW: canvasSize.width,
+      maxH: canvasSize.height,
+      areaPxW: displayWidth,
+      areaPxH: displayHeight,
+    };
+  })();
+
+  const applyAspectPreset = (preset: CropAspectMode) => {
+    setCropAspect(preset);
+    if (!cropRect || !cropTargetMeta || !onCropRectChange) return;
+    if (preset === "free") return;
+
+    const ratio = preset === "1:1" ? 1 : 2;
+    const { maxW, maxH } = cropTargetMeta;
+    let nextW = cropRect.width;
+    let nextH = Math.max(1, Math.round(nextW / ratio));
+    if (nextH > maxH) {
+      nextH = maxH;
+      nextW = Math.max(1, Math.round(nextH * ratio));
+    }
+    if (nextW > maxW) {
+      nextW = maxW;
+      nextH = Math.max(1, Math.round(nextW / ratio));
+    }
+    const nextX = Math.max(
+      0,
+      Math.min(maxW - nextW, Math.round(cropRect.x + (cropRect.width - nextW) / 2))
+    );
+    const nextY = Math.max(
+      0,
+      Math.min(maxH - nextH, Math.round(cropRect.y + (cropRect.height - nextH) / 2))
+    );
+    onCropRectChange({ x: nextX, y: nextY, width: nextW, height: nextH });
+  };
+
+  const startCropDrag = (
+    handle: "move" | "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w",
+    event: React.PointerEvent<HTMLElement>
+  ) => {
+    if (!cropRect || !cropTargetMeta || event.button !== 0) return;
+    event.stopPropagation();
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    cropDragRef.current = {
+      handle,
+      startX: event.clientX,
+      startY: event.clientY,
+      maxW: cropTargetMeta.maxW,
+      maxH: cropTargetMeta.maxH,
+      origin: { ...cropRect },
+    };
+  };
+
+  const handleCropDragMove = (event: React.PointerEvent<HTMLElement>) => {
+    const drag = cropDragRef.current;
+    if (!drag || !onCropRectChange) return;
+    event.stopPropagation();
+
+    const dx = Math.round((event.clientX - drag.startX) / zoom);
+    const dy = Math.round((event.clientY - drag.startY) / zoom);
+    const { maxW, maxH, origin } = drag;
+
+    if (drag.handle === "move") {
+      onCropRectChange({
+        ...origin,
+        x: Math.max(0, Math.min(maxW - origin.width, origin.x + dx)),
+        y: Math.max(0, Math.min(maxH - origin.height, origin.y + dy)),
+      });
+      return;
+    }
+
+    let left = origin.x;
+    let top = origin.y;
+    let right = origin.x + origin.width;
+    let bottom = origin.y + origin.height;
+
+    if (drag.handle.includes("w")) {
+      left = Math.max(0, Math.min(right - 1, origin.x + dx));
+    }
+    if (drag.handle.includes("e")) {
+      right = Math.min(maxW, Math.max(left + 1, origin.x + origin.width + dx));
+    }
+    if (drag.handle.includes("n")) {
+      top = Math.max(0, Math.min(bottom - 1, origin.y + dy));
+    }
+    if (drag.handle.includes("s")) {
+      bottom = Math.min(maxH, Math.max(top + 1, origin.y + origin.height + dy));
+    }
+
+    let nextW = Math.max(1, right - left);
+    let nextH = Math.max(1, bottom - top);
+
+    if (cropAspect !== "free") {
+      const ratio = cropAspect === "1:1" ? 1 : 2;
+      if (drag.handle === "n" || drag.handle === "s") {
+        nextW = Math.max(1, Math.min(maxW - left, Math.round(nextH * ratio)));
+        nextH = Math.max(1, Math.round(nextW / ratio));
+      } else {
+        nextH = Math.max(1, Math.min(maxH - top, Math.round(nextW / ratio)));
+        nextW = Math.max(1, Math.round(nextH * ratio));
+      }
+      if (drag.handle.includes("w")) {
+        left = Math.max(0, right - nextW);
+      }
+      if (drag.handle.includes("n")) {
+        top = Math.max(0, bottom - nextH);
+      }
+    }
+
+    onCropRectChange({
+      x: left,
+      y: top,
+      width: Math.max(1, Math.min(maxW - left, nextW)),
+      height: Math.max(1, Math.min(maxH - top, nextH)),
+    });
+  };
+
+  const endCropDrag = () => {
+    cropDragRef.current = null;
   };
 
   return (
@@ -818,6 +992,109 @@ export function PixelCanvasArea({
                   ))}
                 </div>
               )}
+
+              {/* Interactive Rectangular Crop Overlay */}
+              {cropRect && cropTargetMeta && (
+                <div
+                  aria-label="사진 자르기 영역"
+                  style={{
+                    left: `${cropTargetMeta.offsetX}px`,
+                    top: `${cropTargetMeta.offsetY}px`,
+                    width: `${cropTargetMeta.areaPxW}px`,
+                    height: `${cropTargetMeta.areaPxH}px`,
+                  }}
+                  className="pointer-events-none absolute z-20"
+                >
+                  {/* Dimmed areas outside crop rectangle */}
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-x-0 top-0 bg-black/60"
+                    style={{ height: `${cropRect.y * zoom}px` }}
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-x-0 bottom-0 bg-black/60"
+                    style={{
+                      top: `${(cropRect.y + cropRect.height) * zoom}px`,
+                    }}
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="absolute left-0 bg-black/60"
+                    style={{
+                      top: `${cropRect.y * zoom}px`,
+                      height: `${cropRect.height * zoom}px`,
+                      width: `${cropRect.x * zoom}px`,
+                    }}
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="absolute right-0 bg-black/60"
+                    style={{
+                      top: `${cropRect.y * zoom}px`,
+                      height: `${cropRect.height * zoom}px`,
+                      left: `${(cropRect.x + cropRect.width) * zoom}px`,
+                    }}
+                  />
+
+                  {/* Interactive Crop Box + 8 Handles */}
+                  <div
+                    onPointerDown={(event) => startCropDrag("move", event)}
+                    onPointerMove={handleCropDragMove}
+                    onPointerUp={endCropDrag}
+                    onPointerCancel={endCropDrag}
+                    style={{
+                      left: `${cropRect.x * zoom}px`,
+                      top: `${cropRect.y * zoom}px`,
+                      width: `${Math.max(4, cropRect.width * zoom)}px`,
+                      height: `${Math.max(4, cropRect.height * zoom)}px`,
+                      touchAction: "none",
+                    }}
+                    className="pointer-events-auto absolute cursor-move border-2 border-[#38bdf8] select-none"
+                  >
+                    {/* Rule-of-thirds guides */}
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-y-0 left-1/3 w-px bg-sky-300/35"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-y-0 left-2/3 w-px bg-sky-300/35"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-0 top-1/3 h-px bg-sky-300/35"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-0 top-2/3 h-px bg-sky-300/35"
+                    />
+
+                    {(
+                      [
+                        { id: "nw", pos: "-top-1.5 -left-1.5 cursor-nwse-resize", label: "좌상단 자르기 핸들" },
+                        { id: "ne", pos: "-top-1.5 -right-1.5 cursor-nesw-resize", label: "우상단 자르기 핸들" },
+                        { id: "sw", pos: "-bottom-1.5 -left-1.5 cursor-nesw-resize", label: "좌하단 자르기 핸들" },
+                        { id: "se", pos: "-bottom-1.5 -right-1.5 cursor-nwse-resize", label: "우하단 자르기 핸들" },
+                        { id: "n", pos: "-top-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize", label: "상단 자르기 핸들" },
+                        { id: "s", pos: "-bottom-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize", label: "하단 자르기 핸들" },
+                        { id: "w", pos: "top-1/2 -left-1.5 -translate-y-1/2 cursor-ew-resize", label: "좌측 자르기 핸들" },
+                        { id: "e", pos: "top-1/2 -right-1.5 -translate-y-1/2 cursor-ew-resize", label: "우측 자르기 핸들" },
+                      ] as const
+                    ).map((h) => (
+                      <span
+                        key={h.id}
+                        aria-label={h.label}
+                        onPointerDown={(event) => startCropDrag(h.id, event)}
+                        onPointerMove={handleCropDragMove}
+                        onPointerUp={endCropDrag}
+                        onPointerCancel={endCropDrag}
+                        className={`absolute h-3 w-3 border border-[#0f1115] bg-[#38bdf8] shadow ${h.pos}`}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             <p className="font-mono text-[11px] text-slate-400 text-center">
@@ -1027,6 +1304,96 @@ export function PixelCanvasArea({
                 }
                 className="h-2 w-full cursor-pointer accent-[#22c55e] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#22c55e]"
               />
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Main-Canvas Crop Action Bar */}
+      {cropRect && cropTargetMeta && (
+        <section
+          aria-label="메인 캔버스 사진 자르기 도구"
+          className="shrink-0 border-t-2 border-[#38bdf8]/60 bg-[#14171d] px-4 py-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="flex items-center gap-1.5 font-bold text-sky-300">
+                <Crop className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>사진 자르기</span>
+              </span>
+              <span className="border border-[#333a45] bg-[#0f1115] px-2 py-0.5 font-mono text-[11px] text-slate-200">
+                X:{cropRect.x} · Y:{cropRect.y} · {cropRect.width}×{cropRect.height}px
+              </span>
+              <div
+                role="group"
+                aria-label="자르기 비율 프리셋"
+                className="flex items-center border border-[#333a45] bg-[#181b21]"
+              >
+                {(
+                  [
+                    { id: "free", label: "자유" },
+                    { id: "1:1", label: "1:1" },
+                    { id: "2:1", label: "2:1" },
+                  ] as const
+                ).map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    aria-pressed={cropAspect === preset.id}
+                    onClick={() => applyAspectPreset(preset.id)}
+                    className={`px-2 py-0.5 text-[11px] font-medium ${
+                      cropAspect === preset.id
+                        ? "bg-[#38bdf8]/20 text-sky-200"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setCropAspect("free");
+                  onCropRectChange?.({
+                    x: 0,
+                    y: 0,
+                    width: cropTargetMeta.maxW,
+                    height: cropTargetMeta.maxH,
+                  });
+                }}
+                className="mc-button bg-[#222730] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-[#2c3340]"
+              >
+                전체 선택
+              </button>
+              <button
+                type="button"
+                onClick={() => onApplyCrop?.("mask")}
+                title="캔버스 크기(시트 비율)는 유지하고 선택 영역 바깥만 투명으로 지웁니다"
+                className="mc-button bg-[#222730] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-[#2c3340]"
+              >
+                영역 외 지우기
+              </button>
+              <button
+                type="button"
+                onClick={onCancelCrop}
+                className="mc-button flex items-center gap-1 bg-[#222730] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-[#2c3340]"
+              >
+                <X className="h-3 w-3" aria-hidden="true" />
+                <span>취소</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onApplyCrop?.("trim")}
+                title="선택한 사각형 크기 그대로 이미지를 자릅니다"
+                className="mc-button flex items-center gap-1 border-[#22c55e] bg-[#16a34a] px-3 py-1 text-[11px] font-bold text-white hover:bg-[#22c55e]"
+              >
+                <Check className="h-3 w-3" aria-hidden="true" />
+                <span>자르기 적용</span>
+              </button>
             </div>
           </div>
         </section>

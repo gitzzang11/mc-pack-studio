@@ -32,6 +32,15 @@ export const DEFAULT_IMAGE_ADJUSTMENTS: ImageAdjustments = {
   smooth: false,
 };
 
+export interface CropRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type CropAspectMode = "free" | "1:1" | "2:1";
+
 export type PackFilter = "all" | "block" | "item" | "other" | "modified";
 
 export type SidebarBrowseMode = "category" | "tree";

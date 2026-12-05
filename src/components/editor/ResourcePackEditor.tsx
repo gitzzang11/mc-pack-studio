@@ -387,6 +387,7 @@ export function ResourcePackEditor() {
     canRedo,
     livePreviewUrl,
     freeTransform,
+    cropRect,
     undo,
     redo,
     applyTransform,
@@ -398,6 +399,10 @@ export function ResourcePackEditor() {
     updateFreeTransform,
     applyFreeTransform,
     cancelFreeTransform,
+    startCrop,
+    updateCropRect,
+    applyCrop,
+    cancelCrop,
     resetCurrentTexture,
     handlePointerDown,
     handlePointerMove,
@@ -760,6 +765,7 @@ export function ResourcePackEditor() {
           isLoadingTexture={isLoadingTexture}
           canvasSize={canvasSize}
           freeTransform={freeTransform}
+          cropRect={cropRect}
           onViewModeChange={setPreferredBlockView}
           onZoomChange={handleZoomChange}
           onToggleGrid={handleToggleGrid}
@@ -769,6 +775,11 @@ export function ResourcePackEditor() {
             void applyFreeTransform();
           }}
           onCancelFreeTransform={cancelFreeTransform}
+          onCropRectChange={updateCropRect}
+          onApplyCrop={(mode) => {
+            void applyCrop(mode);
+          }}
+          onCancelCrop={cancelCrop}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -790,6 +801,7 @@ export function ResourcePackEditor() {
           modifiedTextures={modifiedTextures}
           isSelectedModified={selectedPath ? modifiedPaths.has(selectedPath) : false}
           isFreeTransformActive={Boolean(freeTransform)}
+          isCropActive={Boolean(cropRect)}
           onSelectTool={setActiveTool}
           onSelectBrushSize={setBrushSize}
           onPreviewColor={setActiveColor}
@@ -808,12 +820,20 @@ export function ResourcePackEditor() {
           }}
           onOpenImageAdjust={() => {
             cancelFreeTransform();
+            cancelCrop();
             const snapshot = captureAdjustmentSource();
             if (snapshot) {
               setAdjustSource(snapshot);
             }
           }}
-          onToggleFreeTransform={startFreeTransform}
+          onToggleFreeTransform={() => {
+            cancelCrop();
+            startFreeTransform();
+          }}
+          onToggleCrop={() => {
+            cancelFreeTransform();
+            startCrop();
+          }}
           onResetTexture={handleResetTextureClick}
         />
       </div>

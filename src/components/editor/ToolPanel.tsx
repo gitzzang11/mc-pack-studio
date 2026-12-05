@@ -3,6 +3,7 @@
 import { memo, useMemo, useRef } from "react";
 import type JSZip from "jszip";
 import {
+  Crop,
   Eraser,
   FlipHorizontal2,
   FlipVertical2,
@@ -37,6 +38,7 @@ interface ToolPanelProps {
   modifiedTextures: Map<string, Blob>;
   isSelectedModified: boolean;
   isFreeTransformActive: boolean;
+  isCropActive: boolean;
   onSelectTool: (tool: EditorTool) => void;
   onSelectBrushSize: (size: number) => void;
   onPreviewColor: (hex: string) => void;
@@ -47,6 +49,7 @@ interface ToolPanelProps {
   onImportImage: (file: File, mode: ImageImportMode) => void;
   onOpenImageAdjust: () => void;
   onToggleFreeTransform: () => void;
+  onToggleCrop: () => void;
   onResetTexture: () => void;
 }
 
@@ -118,6 +121,7 @@ export const ToolPanel = memo(function ToolPanel({
   modifiedTextures,
   isSelectedModified,
   isFreeTransformActive,
+  isCropActive,
   onSelectTool,
   onSelectBrushSize,
   onPreviewColor,
@@ -128,6 +132,7 @@ export const ToolPanel = memo(function ToolPanel({
   onImportImage,
   onOpenImageAdjust,
   onToggleFreeTransform,
+  onToggleCrop,
   onResetTexture,
 }: ToolPanelProps) {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -353,6 +358,27 @@ export const ToolPanel = memo(function ToolPanel({
             <span className="whitespace-nowrap">위치·크기·회전</span>
           </button>
         </div>
+
+        <button
+          type="button"
+          disabled={!selectedPath}
+          aria-pressed={isCropActive}
+          onClick={onToggleCrop}
+          title="메인 캔버스에서 사각형 영역으로 사진 자르기 (자유 · 1:1 · 2:1)"
+          className={`mc-button mt-1.5 flex w-full items-center justify-center gap-1.5 py-1.5 text-[11px] font-semibold transition-colors disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#38bdf8] ${
+            isCropActive
+              ? "border-[#38bdf8] bg-[#38bdf8]/20 text-sky-200"
+              : "bg-[#222730] text-slate-200 hover:bg-[#2c3340]"
+          }`}
+        >
+          <Crop
+            className={`h-3.5 w-3.5 shrink-0 ${
+              isCropActive ? "text-sky-300" : "text-sky-400"
+            }`}
+            aria-hidden="true"
+          />
+          <span>사진 자르기 (영역 지정)</span>
+        </button>
 
         {/* Resolution Presets (Nearest-Neighbor Crisp Upscale / Downscale) */}
         <div className="mt-2.5">

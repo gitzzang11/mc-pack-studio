@@ -1,5 +1,6 @@
 import type {
   CanvasTransformMode,
+  CropRect,
   CursorPosition,
   ImageAdjustments,
 } from "@/types/editor";
@@ -585,4 +586,48 @@ export function renderAdjustedImageToCanvas(
   }
 
   ctx.putImageData(imgData, 0, 0);
+}
+
+/**
+ * 캔버스의 지정된 사각형 영역만 남기거나(trim) 영역 바깥을 투명하게 지움(mask)
+ */
+export function cropCanvasPixels(
+  canvas: HTMLCanvasElement,
+  rect: CropRect,
+  mode: "trim" | "mask"
+): { width: number; height: number } {
+  const srcW = Math.max(1, canvas.width);
+  const srcH = Math.max(1, canvas.height);
+
+  const rx = Math.max(0, Math.min(srcW - 1, Math.round(rect.x)));
+  const ry = Math.max(0, Math.min(srcH - 1, Math.round(rect.y)));
+  const rw = Math.max(1, Math.min(srcW - rx, Math.round(rect.width)));
+  const rh = Math.max(1, Math.min(srcH - ry, Math.round(rect.height)));
+
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return { width: srcW, height: srcH };
+
+  const temp = document.createElement("canvas");
+  temp.width = srcW;
+  temp.height = srcH;
+  const tCtx = temp.getContext("2d");
+  if (!tCtx) return { width: srcW, height: srcH };
+  tCtx.imageSmoothingEnabled = false;
+  tCtx.drawImage(canvas, 0, 0);
+
+  if (mode === "mask") {
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, srcW, srcH);
+    ctx.drawImage(temp, rx, ry, rw, rh, rx, ry, rw, rh);
+    return { width: srcW, height: srcH };
+  }
+
+  canvas.width = rw;
+  canvas.height = rh;
+  const nextCtx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!nextCtx) return { width: rw, height: rh };
+  nextCtx.imageSmoothingEnabled = false;
+  nextCtx.clearRect(0, 0, rw, rh);
+  nextCtx.drawImage(temp, rx, ry, rw, rh, 0, 0, rw, rh);
+  return { width: rw, height: rh };
 }

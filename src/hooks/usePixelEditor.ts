@@ -5,6 +5,7 @@ import type JSZip from "jszip";
 import { resolveBlockFacePaths } from "@/lib/block-face-resolver";
 import {
   canvasToPngBlob,
+  cropCanvasPixels,
   floodFillPixels,
   getLinePixels,
   loadImageFromBlob,
@@ -18,6 +19,7 @@ import {
   DEFAULT_IMAGE_ADJUSTMENTS,
   type CanvasTransformMode,
   type CanvasViewMode,
+  type CropRect,
   type CursorPosition,
   type EditorTool,
   type ImageAdjustments,
@@ -131,6 +133,7 @@ export function usePixelEditor({
   const hasDrawnRef = useRef(false);
   const freeTransformSourceRef = useRef<HTMLCanvasElement | null>(null);
   const freeTransformStateRef = useRef<ImageAdjustments | null>(null);
+  const cropRectRef = useRef<CropRect | null>(null);
   const previewSyncTimerRef = useRef<number | null>(null);
 
   const [canvasSize, setCanvasSize] = useState({ width: 16, height: 16 });
@@ -144,16 +147,28 @@ export function usePixelEditor({
     contextKey: string;
     adjustments: ImageAdjustments;
   } | null>(null);
+  const [cropState, setCropState] = useState<{
+    contextKey: string;
+    rect: CropRect;
+  } | null>(null);
 
   const currentContextKey = `${selectedPath ?? ""}::${viewMode}`;
   const freeTransform =
     freeTransformState && freeTransformState.contextKey === currentContextKey
       ? freeTransformState.adjustments
       : null;
+  const cropRect =
+    cropState && cropState.contextKey === currentContextKey
+      ? cropState.rect
+      : null;
 
   useEffect(() => {
     freeTransformStateRef.current = freeTransform;
   }, [freeTransform]);
+
+  useEffect(() => {
+    cropRectRef.current = cropRect;
+  }, [cropRect]);
 
   useEffect(() => {
     freeTransformSourceRef.current = null;
@@ -694,6 +709,7 @@ export function usePixelEditor({
         event.button !== 0 ||
         isLoadingTexture ||
         freeTransformStateRef.current !== null ||
+        cropRectRef.current !== null ||
         activeTool === "image_import" ||
         activeTool === "image_add"
       ) {
@@ -1545,6 +1561,134 @@ export function usePixelEditor({
     viewMode,
   ]);
 
+  const cancelCrop = useCallback(() => {
+    setCropState(null);
+  }, []);
+
+  const startCrop = useCallback(() => {
+    if (!selectedPath || isLoadingTexture) return;
+    if (cropRectRef.current) {
+      setCropState(null);
+      return;
+    }
+
+    const baseW =
+      viewMode === "net"
+        ? netFaceSizeRef.current.width
+        : canvasRef.current?.width || 16;
+    const baseH =
+      viewMode === "net"
+        ? netFaceSizeRef.current.height
+        : canvasRef.current?.height || 16;
+
+    const marginX = Math.max(1, Math.floor(baseW * 0.1));
+    const marginY = Math.max(1, Math.floor(baseH * 0.1));
+    const rect: CropRect =
+      baseW >= 4 && baseH >= 4
+        ? {
+            x: marginX,
+            y: marginY,
+            width: Math.max(1, baseW - marginX * 2),
+            height: Math.max(1, baseH - marginY * 2),
+          }
+        : { x: 0, y: 0, width: baseW, height: baseH };
+
+    setCropState({
+      contextKey: `${selectedPath}::${viewMode}`,
+      rect,
+    });
+  }, [isLoadingTexture, selectedPath, viewMode]);
+
+  const updateCropRect = useCallback(
+    (next: CropRect) => {
+      if (!selectedPath) return;
+      setCropState({
+        contextKey: `${selectedPath}::${viewMode}`,
+        rect: next,
+      });
+    },
+    [selectedPath, viewMode]
+  );
+
+  const applyCrop = useCallback(
+    async (mode: "trim" | "mask") => {
+      const rect = cropRectRef.current;
+      if (!rect || !selectedPath || isLoadingTexture) return;
+
+      if (viewMode === "net") {
+        const buf = netBuffersRef.current.get(selectedPath);
+        const mainCanvas = canvasRef.current;
+        if (!buf || !mainCanvas) return;
+
+        captureNetBeforeSnapshots();
+        const { width: fw, height: fh } = netFaceSizeRef.current;
+        const faceH =
+          buf.height >= buf.width * 2 && buf.height % buf.width === 0
+            ? buf.width
+            : buf.height;
+        const scaleX = buf.width / Math.max(1, fw);
+        const scaleY = faceH / Math.max(1, fh);
+
+        const nextSize = cropCanvasPixels(
+          buf,
+          {
+            x: rect.x * scaleX,
+            y: rect.y * scaleY,
+            width: rect.width * scaleX,
+            height: rect.height * scaleY,
+          },
+          mode
+        );
+
+        if (mode === "trim") {
+          netFaceSizeRef.current = nextSize;
+          setNetFaceSize(nextSize);
+          const netW = nextSize.width * 4;
+          const netH = nextSize.height * 3;
+          mainCanvas.width = netW;
+          mainCanvas.height = netH;
+          updateDimensions(netW, netH);
+        }
+
+        netTouchedPathsRef.current.add(selectedPath);
+        blitAllSlotsToNetCanvas(selectedPath);
+        setCropState(null);
+        await commitNetTransaction();
+        onSuccess?.(
+          mode === "trim"
+            ? `선택 영역(${nextSize.width}×${nextSize.height})으로 잘랐습니다.`
+            : "선택 영역 바깥을 투명하게 정리했습니다."
+        );
+        return;
+      }
+
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const nextSize = cropCanvasPixels(canvas, rect, mode);
+      if (mode === "trim") {
+        updateDimensions(nextSize.width, nextSize.height);
+      }
+      setCropState(null);
+      await commitSingleSnapshot();
+      onSuccess?.(
+        mode === "trim"
+          ? `선택 영역(${nextSize.width}×${nextSize.height})으로 잘랐습니다.`
+          : "선택 영역 바깥을 투명하게 정리했습니다."
+      );
+    },
+    [
+      blitAllSlotsToNetCanvas,
+      captureNetBeforeSnapshots,
+      commitNetTransaction,
+      commitSingleSnapshot,
+      isLoadingTexture,
+      onSuccess,
+      selectedPath,
+      updateDimensions,
+      viewMode,
+    ]
+  );
+
   return {
     canvasRef,
     canvasSize,
@@ -1555,6 +1699,7 @@ export function usePixelEditor({
     canRedo,
     livePreviewUrl,
     freeTransform,
+    cropRect,
     undo,
     redo,
     applyTransform,
@@ -1566,6 +1711,10 @@ export function usePixelEditor({
     updateFreeTransform,
     applyFreeTransform,
     cancelFreeTransform,
+    startCrop,
+    updateCropRect,
+    applyCrop,
+    cancelCrop,
     resetCurrentTexture,
     handlePointerDown,
     handlePointerMove,
