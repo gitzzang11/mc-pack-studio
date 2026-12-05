@@ -8,6 +8,13 @@ export interface SheetUvGuideRegion {
   color: string;
 }
 
+export interface SheetContourGuide {
+  width: number;
+  height: number;
+  outlinePath: string;
+  maskUrl: string | null;
+}
+
 interface RawBoxSpec {
   uv: [number, number];
   size: [number, number, number];
@@ -339,6 +346,125 @@ export function getSheetUvGuideRegions(
   }
 
   return [];
+}
+
+/**
+ * 원본 시트의 형태를 1px 벡터 외곽선 SVG 경로(outlinePath)와 반투명 투영 마스크로 생성합니다.
+ */
+export function buildOriginalSheetContourGuide(
+  origImg: HTMLImageElement
+): SheetContourGuide | null {
+  const rawW = origImg.naturalWidth || 16;
+  const rawH = origImg.naturalHeight || 16;
+  if (rawW <= 0 || rawH <= 0) return null;
+
+  // 픽셀 경계 탐지 성능을 위해 최대 256px로 샘플링(원본 16~256px는 1:1 유지)
+  const scale = Math.max(rawW, rawH) > 256 ? 256 / Math.max(rawW, rawH) : 1;
+  const w = Math.max(1, Math.round(rawW * scale));
+  const h = Math.max(1, Math.round(rawH * scale));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return null;
+
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(origImg, 0, 0, w, h);
+
+  const src = ctx.getImageData(0, 0, w, h);
+  const srcData = src.data;
+  const out = ctx.createImageData(w, h);
+  const outData = out.data;
+
+  const isOpaque = (x: number, y: number) => {
+    if (x < 0 || y < 0 || x >= w || y >= h) return false;
+    return srcData[(y * w + x) * 4 + 3] > 20;
+  };
+
+  let hasTransparentPixel = false;
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      const alpha = srcData[idx + 3];
+
+      if (alpha <= 20) {
+        hasTransparentPixel = true;
+        // 원본에서 비어있는 투명 영역만 아주 옅게 마스킹
+        outData[idx] = 10;
+        outData[idx + 1] = 14;
+        outData[idx + 2] = 20;
+        outData[idx + 3] = 48;
+      } else {
+        // 내부 디테일이 옅게 비치도록 반투명 투영 (두꺼운 외곽 픽셀 칠하기는 제거)
+        outData[idx] = srcData[idx];
+        outData[idx + 1] = srcData[idx + 1];
+        outData[idx + 2] = srcData[idx + 2];
+        outData[idx + 3] = Math.min(55, Math.round(alpha * 0.22));
+      }
+    }
+  }
+
+  // 경계 선분을 병합하여 줌과 무관하게 항상 1px 두께를 유지하는 SVG Path 생성
+  const pathParts: string[] = [];
+
+  for (let y = 0; y <= h; y++) {
+    let runTopStart = -1;
+    let runBotStart = -1;
+    for (let x = 0; x < w; x++) {
+      const topNeed = y < h && isOpaque(x, y) && !isOpaque(x, y - 1);
+      if (topNeed && runTopStart < 0) runTopStart = x;
+      if ((!topNeed || x === w - 1) && runTopStart >= 0) {
+        const end = topNeed ? x + 1 : x;
+        pathParts.push(`M${runTopStart} ${y}H${end}`);
+        runTopStart = -1;
+      }
+
+      const botNeed = y > 0 && isOpaque(x, y - 1) && !isOpaque(x, y);
+      if (botNeed && runBotStart < 0) runBotStart = x;
+      if ((!botNeed || x === w - 1) && runBotStart >= 0) {
+        const end = botNeed ? x + 1 : x;
+        pathParts.push(`M${runBotStart} ${y}H${end}`);
+        runBotStart = -1;
+      }
+    }
+  }
+
+  for (let x = 0; x <= w; x++) {
+    let runLeftStart = -1;
+    let runRightStart = -1;
+    for (let y = 0; y < h; y++) {
+      const leftNeed = x < w && isOpaque(x, y) && !isOpaque(x - 1, y);
+      if (leftNeed && runLeftStart < 0) runLeftStart = y;
+      if ((!leftNeed || y === h - 1) && runLeftStart >= 0) {
+        const end = leftNeed ? y + 1 : y;
+        pathParts.push(`M${x} ${runLeftStart}V${end}`);
+        runLeftStart = -1;
+      }
+
+      const rightNeed = x > 0 && isOpaque(x - 1, y) && !isOpaque(x, y);
+      if (rightNeed && runRightStart < 0) runRightStart = y;
+      if ((!rightNeed || y === h - 1) && runRightStart >= 0) {
+        const end = rightNeed ? y + 1 : y;
+        pathParts.push(`M${x} ${runRightStart}V${end}`);
+        runRightStart = -1;
+      }
+    }
+  }
+
+  let maskUrl: string | null = null;
+  if (hasTransparentPixel) {
+    ctx.putImageData(out, 0, 0);
+    maskUrl = canvas.toDataURL("image/png");
+  }
+
+  return {
+    width: w,
+    height: h,
+    outlinePath: pathParts.join(""),
+    maskUrl,
+  };
 }
 
 /**

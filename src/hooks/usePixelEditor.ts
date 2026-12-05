@@ -924,6 +924,8 @@ export function usePixelEditor({
         isLoadingTexture ||
         freeTransformStateRef.current !== null ||
         cropRectRef.current !== null ||
+        activeTool === "transform" ||
+        activeTool === "crop" ||
         activeTool === "image_import" ||
         activeTool === "image_add"
       ) {

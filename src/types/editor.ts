@@ -3,6 +3,8 @@ export type EditorTool =
   | "eraser"
   | "fill"
   | "picker"
+  | "transform"
+  | "crop"
   | "image_import"
   | "image_add";
 

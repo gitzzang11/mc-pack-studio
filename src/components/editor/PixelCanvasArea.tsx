@@ -17,7 +17,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import type { SheetUvGuideRegion } from "@/lib/sheet-guide";
+import type { SheetContourGuide, SheetUvGuideRegion } from "@/lib/sheet-guide";
 import {
   DEFAULT_IMAGE_ADJUSTMENTS,
   type CanvasViewMode,
@@ -152,7 +152,7 @@ interface PixelCanvasAreaProps {
   showGrid: boolean;
   showSheetGuide?: boolean;
   sheetGuide?: {
-    contourUrl: string | null;
+    contourGuide: SheetContourGuide | null;
     uvRegions: SheetUvGuideRegion[];
   } | null;
   isLoadingTexture: boolean;
@@ -937,7 +937,10 @@ export function PixelCanvasArea({
                   cursor:
                     activeTool === "picker" || activeTool === "fill"
                       ? "crosshair"
-                      : activeTool === "image_import" || activeTool === "image_add"
+                      : activeTool === "transform" ||
+                          activeTool === "crop" ||
+                          activeTool === "image_import" ||
+                          activeTool === "image_add"
                         ? "default"
                         : "cell",
                 }}
@@ -1023,8 +1026,8 @@ export function PixelCanvasArea({
                   className="pointer-events-none absolute inset-0"
                   style={{
                     backgroundImage: `
-                      linear-gradient(to right, rgba(255, 255, 255, 0.14) 1px, transparent 1px),
-                      linear-gradient(to bottom, rgba(255, 255, 255, 0.14) 1px, transparent 1px)
+                      linear-gradient(to right, rgba(255, 255, 255, 0.11) 1px, transparent 1px),
+                      linear-gradient(to bottom, rgba(255, 255, 255, 0.11) 1px, transparent 1px)
                     `,
                     backgroundSize: `${zoom}px ${zoom}px`,
                   }}
@@ -1081,7 +1084,7 @@ export function PixelCanvasArea({
                 </>
               )}
 
-              {/* Original Sheet Shape Silhouette & UV Part Guide Overlay */}
+              {/* Original Sheet Shape Silhouette (1px Non-Scaling Vector Outline) & UV Part Guide Overlay */}
               {showSheetGuide && sheetGuide && (
                 <div
                   aria-label="원본 시트 형태 가이드"
@@ -1092,7 +1095,8 @@ export function PixelCanvasArea({
                       const activeSlot = netSlots.find(
                         (slot) => slot.path === selectedPath
                       );
-                      if (!activeSlot) return null;
+                      if (!activeSlot || !sheetGuide.contourGuide) return null;
+                      const guide = sheetGuide.contourGuide;
                       return (
                         <div
                           className="absolute overflow-hidden"
@@ -1103,28 +1107,62 @@ export function PixelCanvasArea({
                             height: `${netFaceSize.height * zoom}px`,
                           }}
                         >
-                          {sheetGuide.contourUrl && (
+                          {guide.maskUrl && (
                             /* eslint-disable-next-line @next/next/no-img-element */
                             <img
-                              src={sheetGuide.contourUrl}
+                              src={guide.maskUrl}
                               alt=""
                               aria-hidden="true"
                               className="h-full w-full pixelated-canvas"
                             />
+                          )}
+                          {guide.outlinePath && (
+                            <svg
+                              viewBox={`0 0 ${guide.width} ${guide.height}`}
+                              preserveAspectRatio="none"
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-0 h-full w-full"
+                            >
+                              <path
+                                d={guide.outlinePath}
+                                fill="none"
+                                stroke="#38bdf8"
+                                strokeWidth={1}
+                                strokeOpacity={0.78}
+                                vectorEffect="non-scaling-stroke"
+                              />
+                            </svg>
                           )}
                         </div>
                       );
                     })()
                   ) : (
                     <>
-                      {sheetGuide.contourUrl && (
+                      {sheetGuide.contourGuide?.maskUrl && (
                         /* eslint-disable-next-line @next/next/no-img-element */
                         <img
-                          src={sheetGuide.contourUrl}
+                          src={sheetGuide.contourGuide.maskUrl}
                           alt=""
                           aria-hidden="true"
                           className="h-full w-full pixelated-canvas"
                         />
+                      )}
+                      {sheetGuide.contourGuide?.outlinePath && (
+                        <svg
+                          viewBox={`0 0 ${sheetGuide.contourGuide.width} ${sheetGuide.contourGuide.height}`}
+                          preserveAspectRatio="none"
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0 h-full w-full"
+                        >
+                          <path
+                            d={sheetGuide.contourGuide.outlinePath}
+                            fill="none"
+                            stroke="#38bdf8"
+                            strokeWidth={1}
+                            strokeOpacity={0.78}
+                            vectorEffect="non-scaling-stroke"
+                          />
+                        </svg>
                       )}
                       {sheetGuide.uvRegions.map((region) => {
                         const pxW = region.w * displayWidth;
@@ -1137,14 +1175,14 @@ export function PixelCanvasArea({
                               top: `${region.v * 100}%`,
                               width: `${region.w * 100}%`,
                               height: `${region.h * 100}%`,
-                              borderColor: region.color,
+                              borderColor: `${region.color}99`,
                             }}
                             className="absolute border border-dashed"
                           >
                             {pxW >= 32 && pxH >= 18 && (
                               <span
                                 style={{ backgroundColor: region.color }}
-                                className="inline-block px-1 py-0.5 font-mono text-[9px] font-bold leading-none text-slate-950 opacity-90"
+                                className="inline-block px-1 py-0.5 font-mono text-[9px] font-bold leading-none text-slate-950 opacity-85"
                               >
                                 {region.label}
                               </span>
@@ -1188,7 +1226,7 @@ export function PixelCanvasArea({
                     transform: `translate(-50%, -50%) rotate(${freeTransform.rotation}deg)`,
                     touchAction: "none",
                   }}
-                  className="absolute z-20 cursor-move border-2 border-dashed border-[#22c55e] bg-[#22c55e]/5 select-none"
+                  className="absolute z-20 cursor-move border border-dashed border-[#22c55e]/90 bg-[#22c55e]/5 select-none"
                 >
                   {/* Top Rotation Stem + Handle */}
                   <div
@@ -1300,7 +1338,7 @@ export function PixelCanvasArea({
                       height: `${Math.max(4, cropRect.height * cropTargetMeta.scaleY)}px`,
                       touchAction: "none",
                     }}
-                    className="pointer-events-auto absolute cursor-move border-2 border-[#38bdf8] select-none"
+                    className="pointer-events-auto absolute cursor-move border border-[#38bdf8]/90 select-none"
                   >
                     {/* Rule-of-thirds guides */}
                     <div

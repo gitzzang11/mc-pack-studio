@@ -13,8 +13,9 @@ import { usePixelEditor, type HoveredFaceInfo } from "@/hooks/usePixelEditor";
 import { fetchRealVanillaResourcePack } from "@/lib/default-pack";
 import { loadImageFromBlob } from "@/lib/pixel-utils";
 import {
-  buildOriginalSheetContourDataUrl,
+  buildOriginalSheetContourGuide,
   getSheetUvGuideRegions,
+  type SheetContourGuide,
   type SheetUvGuideRegion,
 } from "@/lib/sheet-guide";
 import {
@@ -104,7 +105,7 @@ export function ResourcePackEditor() {
   const [showSheetGuide, setShowSheetGuide] = useState(false);
   const [sheetGuideState, setSheetGuideState] = useState<{
     path: string;
-    contourUrl: string | null;
+    contourGuide: SheetContourGuide | null;
     uvRegions: SheetUvGuideRegion[];
   } | null>(null);
   const [cursorPos, setCursorPos] = useState<CursorPosition | null>(null);
@@ -471,11 +472,17 @@ export function ResourcePackEditor() {
       if (key === "e") setActiveTool("eraser");
       if (key === "g") setActiveTool("fill");
       if (key === "i") setActiveTool("picker");
+      if (key === "v") setActiveTool("transform");
+      if (key === "c") {
+        setActiveTool("crop");
+        cancelFreeTransform();
+        startCrop();
+      }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [redo, undo]);
+  }, [cancelFreeTransform, redo, startCrop, undo]);
 
   const modifiedPaths = useMemo(
     () => new Set(modifiedTextures.keys()),
@@ -671,7 +678,7 @@ export function ResourcePackEditor() {
         if (cancelled) return;
         const origImg = await loadImageFromBlob(blob);
         if (cancelled) return;
-        const contourUrl = buildOriginalSheetContourDataUrl(origImg);
+        const contourGuide = buildOriginalSheetContourGuide(origImg);
         const uvRegions = getSheetUvGuideRegions(
           selectedPath,
           origImg.naturalWidth,
@@ -680,7 +687,7 @@ export function ResourcePackEditor() {
         if (!cancelled) {
           setSheetGuideState({
             path: selectedPath,
-            contourUrl,
+            contourGuide,
             uvRegions,
           });
         }
@@ -848,7 +855,18 @@ export function ResourcePackEditor() {
           isCropActive={Boolean(cropRect)}
           layers={layers}
           activeLayerId={activeLayerId}
-          onSelectTool={setActiveTool}
+          onSelectTool={(tool) => {
+            setActiveTool(tool);
+            if (tool === "crop") {
+              cancelFreeTransform();
+              startCrop();
+            } else {
+              cancelCrop();
+              if (tool !== "transform" && tool !== "image_add") {
+                cancelFreeTransform();
+              }
+            }
+          }}
           onSelectBrushSize={setBrushSize}
           onPreviewColor={setActiveColor}
           onSelectColor={recordRecentColor}
