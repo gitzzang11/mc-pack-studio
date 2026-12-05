@@ -1,11 +1,12 @@
 "use client";
 
-import { memo, useMemo } from "react";
+import { memo, useMemo, useRef } from "react";
 import type JSZip from "jszip";
 import {
   Eraser,
   FlipHorizontal2,
   FlipVertical2,
+  ImagePlus,
   PaintBucket,
   Pencil,
   Pipette,
@@ -36,6 +37,7 @@ interface ToolPanelProps {
   onSelectTexturePath?: (path: string) => void;
   onTransformCanvas: (mode: CanvasTransformMode) => void;
   onResizeTexture: (targetWidth: number) => void;
+  onImportImage: (file: File) => void;
   onResetTexture: () => void;
 }
 
@@ -77,6 +79,13 @@ const TOOLS: {
     description: "캔버스 색상 추출하기",
     icon: Pipette,
   },
+  {
+    id: "image_import",
+    label: "🖼️ 사진 픽셀화",
+    shortcut: "IMG",
+    description: "외부 사진(JPG, PNG)을 현재 캔버스 크기에 맞춰 도트로 픽셀화",
+    icon: ImagePlus,
+  },
 ];
 
 export const ToolPanel = memo(function ToolPanel({
@@ -98,8 +107,10 @@ export const ToolPanel = memo(function ToolPanel({
   onSelectTexturePath,
   onTransformCanvas,
   onResizeTexture,
+  onImportImage,
   onResetTexture,
 }: ToolPanelProps) {
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const similarColors = useMemo(
     () => generateSimilarColors(activeColor, 8),
     [activeColor]
@@ -132,14 +143,23 @@ export const ToolPanel = memo(function ToolPanel({
           {TOOLS.map((tool) => {
             const Icon = tool.icon;
             const isSelected = activeTool === tool.id;
+            const isImageImport = tool.id === "image_import";
             return (
               <button
                 key={tool.id}
                 type="button"
+                disabled={isImageImport && !selectedPath}
                 title={tool.description}
                 aria-pressed={isSelected}
-                onClick={() => onSelectTool(tool.id)}
-                className={`mc-button flex items-center justify-between px-2.5 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#22c55e] ${
+                onClick={() => {
+                  onSelectTool(tool.id);
+                  if (isImageImport) {
+                    imageInputRef.current?.click();
+                  }
+                }}
+                className={`mc-button flex items-center justify-between px-2.5 py-2 text-left transition-colors disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#22c55e] ${
+                  isImageImport ? "col-span-2" : ""
+                } ${
                   isSelected
                     ? "border-[#22c55e] bg-[#22c55e]/15 text-emerald-200"
                     : "bg-[#222730] text-slate-200 hover:bg-[#2c3340]"
@@ -161,6 +181,21 @@ export const ToolPanel = memo(function ToolPanel({
             );
           })}
         </div>
+
+        <input
+          ref={imageInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          aria-label="픽셀화할 외부 이미지 선택"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file) {
+              onImportImage(file);
+            }
+          }}
+        />
 
         {/* Brush Size Selector (for HD 64x/128x/256x canvases) */}
         <div className="mt-2.5 flex items-center justify-between gap-2">

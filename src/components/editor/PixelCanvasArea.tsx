@@ -389,7 +389,9 @@ export function PixelCanvasArea({
                   cursor:
                     activeTool === "picker" || activeTool === "fill"
                       ? "crosshair"
-                      : "cell",
+                      : activeTool === "image_import"
+                        ? "default"
+                        : "cell",
                 }}
                 className="block pixelated-canvas color-critical"
               >

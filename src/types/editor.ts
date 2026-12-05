@@ -1,4 +1,4 @@
-export type EditorTool = "pen" | "eraser" | "fill" | "picker";
+export type EditorTool = "pen" | "eraser" | "fill" | "picker" | "image_import";
 
 export type PackFilter = "all" | "block" | "item" | "other" | "modified";
 

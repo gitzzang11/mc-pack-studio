@@ -59,6 +59,7 @@ interface UsePixelEditorOptions {
   onCanvasSizeChange: (size: { width: number; height: number }) => void;
   onCommitTextures: (updates: { path: string; blob: Blob }[]) => void;
   onResetTexture?: (path: string) => void;
+  onSuccess?: (message: string) => void;
   onError?: (message: string) => void;
 }
 
@@ -95,6 +96,7 @@ export function usePixelEditor({
   onCanvasSizeChange,
   onCommitTextures,
   onResetTexture,
+  onSuccess,
   onError,
 }: UsePixelEditorOptions) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -663,7 +665,13 @@ export function usePixelEditor({
 
   const handlePointerDown = useCallback(
     (event: React.PointerEvent<HTMLCanvasElement>) => {
-      if (event.button !== 0 || isLoadingTexture) return;
+      if (
+        event.button !== 0 ||
+        isLoadingTexture ||
+        activeTool === "image_import"
+      ) {
+        return;
+      }
 
       const coords = getPixelCoordinates(event.clientX, event.clientY);
       if (!coords) return;
@@ -947,6 +955,75 @@ export function usePixelEditor({
     zipInstance,
   ]);
 
+  const importImageToCanvas = useCallback(
+    async (file: File) => {
+      if (!selectedPath || isLoadingTexture) return;
+
+      const objectUrl = URL.createObjectURL(file);
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const element = new Image();
+          element.onload = () => resolve(element);
+          element.onerror = () =>
+            reject(new Error("이미지 파일을 디코딩할 수 없습니다."));
+          element.src = objectUrl;
+        });
+
+        if (img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+          throw new Error("유효하지 않은 이미지 크기입니다.");
+        }
+
+        if (viewMode === "net") {
+          const buf = netBuffersRef.current.get(selectedPath);
+          const bCtx = buf?.getContext("2d", { willReadFrequently: true });
+          if (!buf || !bCtx) return;
+
+          captureNetBeforeSnapshots();
+          const bufH = buf.height > buf.width ? buf.width : buf.height;
+          // 핵심: 부드러운 보간을 꺼서 마인크래프트 도트 픽셀화(계단 현상) 적용
+          bCtx.imageSmoothingEnabled = false;
+          bCtx.clearRect(0, 0, buf.width, bufH);
+          bCtx.drawImage(img, 0, 0, buf.width, bufH);
+          netTouchedPathsRef.current.add(selectedPath);
+          blitAllSlotsToNetCanvas(selectedPath);
+          await commitNetTransaction();
+          onSuccess?.("사진이 픽셀화되어 적용되었습니다.");
+          return;
+        }
+
+        const canvas = canvasRef.current;
+        const ctx = canvas?.getContext("2d", { willReadFrequently: true });
+        if (!canvas || !ctx) return;
+
+        // 핵심: 부드러운 보간을 꺼서 현재 캔버스 해상도(예: 16x16)에 맞춰 도트 픽셀화
+        ctx.imageSmoothingEnabled = false;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        await commitSingleSnapshot();
+        onSuccess?.("사진이 픽셀화되어 적용되었습니다.");
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : "사진을 캔버스에 불러오는 중 오류가 발생했습니다.";
+        onError?.(message);
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    },
+    [
+      blitAllSlotsToNetCanvas,
+      captureNetBeforeSnapshots,
+      commitNetTransaction,
+      commitSingleSnapshot,
+      isLoadingTexture,
+      onError,
+      onSuccess,
+      selectedPath,
+      viewMode,
+    ]
+  );
+
   const undo = useCallback(async () => {
     if (viewMode === "net") {
       const nh = netHistoryRef.current.get(netKeyRef.current);
@@ -1146,6 +1223,7 @@ export function usePixelEditor({
     redo,
     applyTransform,
     resizeCurrentTexture,
+    importImageToCanvas,
     resetCurrentTexture,
     handlePointerDown,
     handlePointerMove,

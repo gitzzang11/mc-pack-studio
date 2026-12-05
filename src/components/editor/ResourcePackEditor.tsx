@@ -353,6 +353,10 @@ export function ResourcePackEditor() {
     [zipInstance]
   );
 
+  const handleEditorSuccess = useCallback((message: string) => {
+    setNotice({ tone: "info", text: message });
+  }, []);
+
   const handleEditorError = useCallback((message: string) => {
     setNotice({ tone: "error", text: message });
   }, []);
@@ -370,6 +374,7 @@ export function ResourcePackEditor() {
     redo,
     applyTransform,
     resizeCurrentTexture,
+    importImageToCanvas,
     resetCurrentTexture,
     handlePointerDown,
     handlePointerMove,
@@ -388,6 +393,7 @@ export function ResourcePackEditor() {
     onCanvasSizeChange: setStatusSize,
     onCommitTextures: handleCommitTextures,
     onResetTexture: (path) => void handleResetSingleTexture(path),
+    onSuccess: handleEditorSuccess,
     onError: handleEditorError,
   });
 
@@ -712,6 +718,9 @@ export function ResourcePackEditor() {
           onTransformCanvas={handleTransformCanvas}
           onResizeTexture={(targetWidth) => {
             void resizeCurrentTexture(targetWidth);
+          }}
+          onImportImage={(file) => {
+            void importImageToCanvas(file);
           }}
           onResetTexture={handleResetTextureClick}
         />

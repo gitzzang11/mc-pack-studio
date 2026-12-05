@@ -21,6 +21,7 @@ const TOOL_NAMES: Record<EditorTool, string> = {
   eraser: "지우개 (Eraser)",
   fill: "채우기 (Fill)",
   picker: "스포이드 (Picker)",
+  image_import: "사진 픽셀화 (Import)",
 };
 
 export const StatusBar = memo(function StatusBar({
