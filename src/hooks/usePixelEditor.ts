@@ -8,6 +8,8 @@ import {
   floodFillPixels,
   getLinePixels,
   loadImageFromBlob,
+  paintBrushAtPixel,
+  resizeCanvasPixels,
   rgbaToHex,
   transformCanvasPixels,
 } from "@/lib/pixel-utils";
@@ -51,6 +53,7 @@ interface UsePixelEditorOptions {
   modifiedTextures: Map<string, Blob>;
   activeTool: EditorTool;
   activeColor: string;
+  brushSize: number;
   onPickColor: (hex: string) => void;
   onCursorMove: (pos: CursorPosition | null, face?: HoveredFaceInfo | null) => void;
   onCanvasSizeChange: (size: { width: number; height: number }) => void;
@@ -86,6 +89,7 @@ export function usePixelEditor({
   modifiedTextures,
   activeTool,
   activeColor,
+  brushSize,
   onPickColor,
   onCursorMove,
   onCanvasSizeChange,
@@ -214,8 +218,10 @@ export function usePixelEditor({
       if (!buf) continue;
       const dx = slot.col * fw;
       const dy = slot.row * fh;
+      const srcW = buf.width;
+      const srcH = buf.height > buf.width ? buf.width : buf.height;
       ctx.clearRect(dx, dy, fw, fh);
-      ctx.drawImage(buf, 0, 0, buf.width, buf.height, dx, dy, fw, fh);
+      ctx.drawImage(buf, 0, 0, srcW, srcH, dx, dy, fw, fh);
     }
   }, []);
 
@@ -385,12 +391,14 @@ export function usePixelEditor({
         for (const slot of slots) {
           const buf = buffers.get(slot.path);
           if (!buf) continue;
+          const srcW = buf.width;
+          const srcH = buf.height > buf.width ? buf.width : buf.height;
           ctx.drawImage(
             buf,
             0,
             0,
-            Math.min(buf.width, faceW),
-            Math.min(buf.height, faceH),
+            srcW,
+            srcH,
             slot.col * faceW,
             slot.row * faceH,
             faceW,
@@ -603,21 +611,21 @@ export function usePixelEditor({
         const bCtx = buf?.getContext("2d", { willReadFrequently: true });
         if (!buf || !bCtx) return;
 
+        const { width: fw, height: fh } = netFaceSizeRef.current;
+        const bufH = buf.height > buf.width ? buf.width : buf.height;
+        const bx = Math.min(buf.width - 1, Math.floor((hit.localX / fw) * buf.width));
+        const by = Math.min(bufH - 1, Math.floor((hit.localY / fh) * bufH));
+        const scaledBrush = Math.max(1, Math.round(brushSize * (buf.width / fw)));
+
         bCtx.imageSmoothingEnabled = false;
 
-        if (activeTool === "pen") {
-          bCtx.fillStyle = activeColor;
-          bCtx.fillRect(hit.localX, hit.localY, 1, 1);
-          netTouchedPathsRef.current.add(hit.slot.path);
-          hasDrawnRef.current = true;
-          blitAllSlotsToNetCanvas(hit.slot.path);
-        } else if (activeTool === "eraser") {
-          bCtx.clearRect(hit.localX, hit.localY, 1, 1);
+        if (activeTool === "pen" || activeTool === "eraser") {
+          paintBrushAtPixel(bCtx, bx, by, scaledBrush, activeTool, activeColor);
           netTouchedPathsRef.current.add(hit.slot.path);
           hasDrawnRef.current = true;
           blitAllSlotsToNetCanvas(hit.slot.path);
         } else if (activeTool === "picker") {
-          const pixel = bCtx.getImageData(hit.localX, hit.localY, 1, 1).data;
+          const pixel = bCtx.getImageData(bx, by, 1, 1).data;
           if (pixel[3] > 0) {
             onPickColor(rgbaToHex(pixel[0], pixel[1], pixel[2]));
           }
@@ -632,12 +640,8 @@ export function usePixelEditor({
 
       ctx.imageSmoothingEnabled = false;
 
-      if (activeTool === "pen") {
-        ctx.fillStyle = activeColor;
-        ctx.fillRect(x, y, 1, 1);
-        hasDrawnRef.current = true;
-      } else if (activeTool === "eraser") {
-        ctx.clearRect(x, y, 1, 1);
+      if (activeTool === "pen" || activeTool === "eraser") {
+        paintBrushAtPixel(ctx, x, y, brushSize, activeTool, activeColor);
         hasDrawnRef.current = true;
       } else if (activeTool === "picker") {
         const pixel = ctx.getImageData(x, y, 1, 1).data;
@@ -650,6 +654,7 @@ export function usePixelEditor({
       activeColor,
       activeTool,
       blitAllSlotsToNetCanvas,
+      brushSize,
       onPickColor,
       resolveSlotAtNetPixel,
       viewMode,
@@ -679,12 +684,16 @@ export function usePixelEditor({
           if (!buf || !bCtx) return;
 
           captureNetBeforeSnapshots();
+          const { width: fw, height: fh } = netFaceSizeRef.current;
+          const bufH = buf.height > buf.width ? buf.width : buf.height;
+          const bx = Math.min(buf.width - 1, Math.floor((hit.localX / fw) * buf.width));
+          const by = Math.min(bufH - 1, Math.floor((hit.localY / fh) * bufH));
           const changed = floodFillPixels(
             bCtx,
             buf.width,
-            buf.height,
-            hit.localX,
-            hit.localY,
+            bufH,
+            bx,
+            by,
             activeColor
           );
           if (changed) {
@@ -827,6 +836,54 @@ export function usePixelEditor({
     ]
   );
 
+  const resizeCurrentTexture = useCallback(
+    async (targetWidth: number) => {
+      if (!selectedPath || isLoadingTexture) return;
+
+      if (viewMode === "net") {
+        const buf = netBuffersRef.current.get(selectedPath);
+        const mainCanvas = canvasRef.current;
+        if (!buf || !mainCanvas) return;
+
+        captureNetBeforeSnapshots();
+        const nextSize = resizeCanvasPixels(buf, targetWidth);
+        netTouchedPathsRef.current.add(selectedPath);
+
+        const nextFaceW = nextSize.width;
+        const nextFaceH =
+          nextSize.height > nextSize.width ? nextSize.width : nextSize.height;
+        netFaceSizeRef.current = { width: nextFaceW, height: nextFaceH };
+        setNetFaceSize({ width: nextFaceW, height: nextFaceH });
+
+        const netW = nextFaceW * 4;
+        const netH = nextFaceH * 3;
+        mainCanvas.width = netW;
+        mainCanvas.height = netH;
+        updateDimensions(netW, netH);
+
+        blitAllSlotsToNetCanvas();
+        await commitNetTransaction();
+        return;
+      }
+
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const nextSize = resizeCanvasPixels(canvas, targetWidth);
+      updateDimensions(nextSize.width, nextSize.height);
+      await commitSingleSnapshot();
+    },
+    [
+      blitAllSlotsToNetCanvas,
+      captureNetBeforeSnapshots,
+      commitNetTransaction,
+      commitSingleSnapshot,
+      isLoadingTexture,
+      selectedPath,
+      updateDimensions,
+      viewMode,
+    ]
+  );
+
   const resetCurrentTexture = useCallback(async () => {
     const canvas = canvasRef.current;
     if (!canvas || !selectedPath || !zipInstance) return;
@@ -899,12 +956,29 @@ export function usePixelEditor({
       nh.index -= 1;
 
       const updates: { path: string; blob: Blob }[] = [];
+      let restoredPrimarySize: { width: number; height: number } | null = null;
       for (const change of transaction) {
         const buf = netBuffersRef.current.get(change.path);
-        const bCtx = buf?.getContext("2d", { willReadFrequently: true });
-        if (!buf || !bCtx) continue;
+        if (!buf) continue;
+        if (
+          buf.width !== change.before.width ||
+          buf.height !== change.before.height
+        ) {
+          buf.width = change.before.width;
+          buf.height = change.before.height;
+        }
+        const bCtx = buf.getContext("2d", { willReadFrequently: true });
+        if (!bCtx) continue;
         bCtx.putImageData(change.before, 0, 0);
-        blitAllSlotsToNetCanvas(change.path);
+        if (change.path === selectedPath) {
+          restoredPrimarySize = {
+            width: change.before.width,
+            height:
+              change.before.height > change.before.width
+                ? change.before.width
+                : change.before.height,
+          };
+        }
 
         const ph = perPathHistoryRef.current.get(change.path);
         if (ph && ph.index > 0) {
@@ -912,6 +986,20 @@ export function usePixelEditor({
         }
         updates.push({ path: change.path, blob: await canvasToPngBlob(buf) });
       }
+
+      const mainCanvas = canvasRef.current;
+      if (restoredPrimarySize && mainCanvas) {
+        netFaceSizeRef.current = restoredPrimarySize;
+        setNetFaceSize(restoredPrimarySize);
+        const netW = restoredPrimarySize.width * 4;
+        const netH = restoredPrimarySize.height * 3;
+        if (mainCanvas.width !== netW || mainCanvas.height !== netH) {
+          mainCanvas.width = netW;
+          mainCanvas.height = netH;
+          updateDimensions(netW, netH);
+        }
+      }
+      blitAllSlotsToNetCanvas();
 
       syncHistoryFlags();
       syncLivePreview();
@@ -961,12 +1049,29 @@ export function usePixelEditor({
       const transaction = nh.stack[nh.index];
 
       const updates: { path: string; blob: Blob }[] = [];
+      let restoredPrimarySize: { width: number; height: number } | null = null;
       for (const change of transaction) {
         const buf = netBuffersRef.current.get(change.path);
-        const bCtx = buf?.getContext("2d", { willReadFrequently: true });
-        if (!buf || !bCtx) continue;
+        if (!buf) continue;
+        if (
+          buf.width !== change.after.width ||
+          buf.height !== change.after.height
+        ) {
+          buf.width = change.after.width;
+          buf.height = change.after.height;
+        }
+        const bCtx = buf.getContext("2d", { willReadFrequently: true });
+        if (!bCtx) continue;
         bCtx.putImageData(change.after, 0, 0);
-        blitAllSlotsToNetCanvas(change.path);
+        if (change.path === selectedPath) {
+          restoredPrimarySize = {
+            width: change.after.width,
+            height:
+              change.after.height > change.after.width
+                ? change.after.width
+                : change.after.height,
+          };
+        }
 
         const ph = perPathHistoryRef.current.get(change.path);
         if (ph && ph.index < ph.stack.length - 1) {
@@ -974,6 +1079,20 @@ export function usePixelEditor({
         }
         updates.push({ path: change.path, blob: await canvasToPngBlob(buf) });
       }
+
+      const mainCanvas = canvasRef.current;
+      if (restoredPrimarySize && mainCanvas) {
+        netFaceSizeRef.current = restoredPrimarySize;
+        setNetFaceSize(restoredPrimarySize);
+        const netW = restoredPrimarySize.width * 4;
+        const netH = restoredPrimarySize.height * 3;
+        if (mainCanvas.width !== netW || mainCanvas.height !== netH) {
+          mainCanvas.width = netW;
+          mainCanvas.height = netH;
+          updateDimensions(netW, netH);
+        }
+      }
+      blitAllSlotsToNetCanvas();
 
       syncHistoryFlags();
       syncLivePreview();
@@ -1026,6 +1145,7 @@ export function usePixelEditor({
     undo,
     redo,
     applyTransform,
+    resizeCurrentTexture,
     resetCurrentTexture,
     handlePointerDown,
     handlePointerMove,

@@ -301,6 +301,71 @@ export function transformCanvasPixels(
 }
 
 /**
+ * 캔버스를 지정된 가로 해상도(예: 16, 32, 64, 128, 256)로 무보간(Nearest-Neighbor) 리사이즈합니다.
+ */
+export function resizeCanvasPixels(
+  canvas: HTMLCanvasElement,
+  targetWidth: number
+): { width: number; height: number } {
+  const srcWidth = canvas.width || 16;
+  const srcHeight = canvas.height || 16;
+  const safeWidth = Math.max(1, Math.min(1024, Math.round(targetWidth)));
+  const safeHeight = Math.max(
+    1,
+    Math.min(1024, Math.round((srcHeight / srcWidth) * safeWidth))
+  );
+
+  if (srcWidth === safeWidth && srcHeight === safeHeight) {
+    return { width: srcWidth, height: srcHeight };
+  }
+
+  const buffer = document.createElement("canvas");
+  buffer.width = srcWidth;
+  buffer.height = srcHeight;
+  const bCtx = buffer.getContext("2d");
+  if (!bCtx) return { width: srcWidth, height: srcHeight };
+
+  bCtx.imageSmoothingEnabled = false;
+  bCtx.drawImage(canvas, 0, 0);
+
+  canvas.width = safeWidth;
+  canvas.height = safeHeight;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return { width: safeWidth, height: safeHeight };
+
+  ctx.imageSmoothingEnabled = false;
+  ctx.clearRect(0, 0, safeWidth, safeHeight);
+  ctx.drawImage(buffer, 0, 0, srcWidth, srcHeight, 0, 0, safeWidth, safeHeight);
+
+  return { width: safeWidth, height: safeHeight };
+}
+
+/**
+ * 브러시 크기(1, 2, 4, 8px)에 맞춰 픽셀 사각형을 칠하거나 지웁니다.
+ */
+export function paintBrushAtPixel(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  brushSize: number,
+  mode: "pen" | "eraser",
+  color: string
+): void {
+  const size = Math.max(1, Math.round(brushSize));
+  const offset = Math.floor((size - 1) / 2);
+  const px = x - offset;
+  const py = y - offset;
+
+  ctx.imageSmoothingEnabled = false;
+  if (mode === "pen") {
+    ctx.fillStyle = color;
+    ctx.fillRect(px, py, size, size);
+  } else {
+    ctx.clearRect(px, py, size, size);
+  }
+}
+
+/**
  * 두 픽셀 좌표 사이를 브레젠험(Bresenham) 직선 알고리즘으로 보간하여
  * 빠른 마우스 드래그 시에도 픽셀이 끊기지 않게 합니다.
  */

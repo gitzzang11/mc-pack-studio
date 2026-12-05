@@ -78,6 +78,7 @@ export function ResourcePackEditor() {
   const [browseMode, setBrowseMode] = useState<SidebarBrowseMode>("category");
   const [koLang, setKoLang] = useState<Record<string, string>>({});
   const [activeTool, setActiveTool] = useState<EditorTool>("pen");
+  const [brushSize, setBrushSize] = useState(1);
   const [activeColor, setActiveColor] = useState("#5e9e34");
   const [recentColors, setRecentColors] = useState<string[]>([
     "#5e9e34",
@@ -368,6 +369,7 @@ export function ResourcePackEditor() {
     undo,
     redo,
     applyTransform,
+    resizeCurrentTexture,
     resetCurrentTexture,
     handlePointerDown,
     handlePointerMove,
@@ -380,6 +382,7 @@ export function ResourcePackEditor() {
     modifiedTextures,
     activeTool,
     activeColor,
+    brushSize,
     onPickColor: recordRecentColor,
     onCursorMove: handleCursorMove,
     onCanvasSizeChange: setStatusSize,
@@ -689,19 +692,27 @@ export function ResourcePackEditor() {
 
         <ToolPanel
           activeTool={activeTool}
+          brushSize={brushSize}
           activeColor={activeColor}
           recentColors={recentColors}
           livePreviewUrl={livePreviewUrl}
           selectedPath={selectedPath}
           canvasSize={canvasSize}
+          activeResolutionWidth={
+            activeViewMode === "net" ? netFaceSize.width : canvasSize.width
+          }
           zipInstance={zipInstance}
           modifiedTextures={modifiedTextures}
           isSelectedModified={selectedPath ? modifiedPaths.has(selectedPath) : false}
           onSelectTool={setActiveTool}
+          onSelectBrushSize={setBrushSize}
           onPreviewColor={setActiveColor}
           onSelectColor={recordRecentColor}
           onSelectTexturePath={handleSelectTexturePath}
           onTransformCanvas={handleTransformCanvas}
+          onResizeTexture={(targetWidth) => {
+            void resizeCurrentTexture(targetWidth);
+          }}
           onResetTexture={handleResetTextureClick}
         />
       </div>

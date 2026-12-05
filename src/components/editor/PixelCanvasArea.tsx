@@ -1,7 +1,15 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef } from "react";
-import { Box, Grid3X3, ImageIcon, Square, ZoomIn, ZoomOut } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import {
+  Box,
+  Grid3X3,
+  ImageIcon,
+  Maximize2,
+  Square,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
 import type { CanvasViewMode, EditorTool, NetFaceSlot } from "@/types/editor";
 
 interface PixelCanvasAreaProps {
@@ -26,7 +34,7 @@ interface PixelCanvasAreaProps {
   onPointerLeave: () => void;
 }
 
-const MIN_ZOOM = 2;
+const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 48;
 
 const EMPTY_NET_CORNERS: readonly { col: number; row: number }[] = [
@@ -78,6 +86,64 @@ export function PixelCanvasArea({
     zoomRef.current = zoom;
     onZoomChangeRef.current = onZoomChange;
   }, [onZoomChange, zoom]);
+
+  const prevFitKeyRef = useRef<string | null>(null);
+  const prevSizeKeyRef = useRef<string | null>(null);
+
+  const computeFitZoom = useCallback(() => {
+    const viewport = viewportRef.current;
+    if (!viewport || canvasSize.width <= 0 || canvasSize.height <= 0) {
+      return null;
+    }
+    const availW = Math.max(160, viewport.clientWidth - 96);
+    const availH = Math.max(160, viewport.clientHeight - 96);
+    const rawFit = Math.min(availW / canvasSize.width, availH / canvasSize.height);
+    const maxDefault = viewMode === "net" ? 8 : 24;
+    const clamped = Math.max(MIN_ZOOM, Math.min(maxDefault, rawFit));
+    return Math.max(MIN_ZOOM, Math.floor(clamped * 100) / 100);
+  }, [canvasSize.height, canvasSize.width, viewMode]);
+
+  // HD(64/128/256) 텍스처 열기 또는 해상도 변환 시 화면 밖으로 넘치지 않도록 자동 맞춤 줌
+  useEffect(() => {
+    if (!selectedPath) {
+      prevFitKeyRef.current = null;
+      prevSizeKeyRef.current = null;
+      return;
+    }
+
+    const fitKey = `${selectedPath}::${viewMode}::${canvasSize.width}x${canvasSize.height}`;
+    const sizeKey = `${viewMode}::${canvasSize.width}x${canvasSize.height}`;
+    const sizeChanged =
+      prevSizeKeyRef.current !== null && prevSizeKeyRef.current !== sizeKey;
+    const contextChanged = prevFitKeyRef.current !== fitKey;
+
+    prevFitKeyRef.current = fitKey;
+    prevSizeKeyRef.current = sizeKey;
+
+    if (!contextChanged) return;
+
+    const rafId = window.requestAnimationFrame(() => {
+      const viewport = viewportRef.current;
+      if (!viewport) return;
+
+      const currentZoom = zoomRef.current;
+      const availW = Math.max(160, viewport.clientWidth - 96);
+      const availH = Math.max(160, viewport.clientHeight - 96);
+      const currentW = canvasSize.width * currentZoom;
+      const currentH = canvasSize.height * currentZoom;
+      const overflows = currentW > availW || currentH > availH;
+      const tooTiny = currentW < 96 && currentH < 96;
+
+      if (sizeChanged || overflows || tooTiny) {
+        const fitZoom = computeFitZoom();
+        if (fitZoom !== null && Math.abs(fitZoom - currentZoom) >= 0.05) {
+          onZoomChangeRef.current(fitZoom);
+        }
+      }
+    });
+
+    return () => window.cancelAnimationFrame(rafId);
+  }, [canvasSize.height, canvasSize.width, computeFitZoom, selectedPath, viewMode]);
 
   // 줌 변경 직후 커서 아래 픽셀 위치가 튀지 않도록 스크롤 오프셋 보정
   useLayoutEffect(() => {
@@ -248,7 +314,7 @@ export function PixelCanvasArea({
               type="button"
               onClick={() =>
                 onZoomChange(
-                  Math.max(MIN_ZOOM, Math.round((zoom / 1.25) * 10) / 10)
+                  Math.max(MIN_ZOOM, Math.round((zoom / 1.25) * 100) / 100)
                 )
               }
               aria-label="축소"
@@ -263,13 +329,27 @@ export function PixelCanvasArea({
               type="button"
               onClick={() =>
                 onZoomChange(
-                  Math.min(MAX_ZOOM, Math.round(zoom * 1.25 * 10) / 10)
+                  Math.min(MAX_ZOOM, Math.round(zoom * 1.25 * 100) / 100)
                 )
               }
               aria-label="확대"
               className="p-1.5 text-slate-300 hover:bg-[#222730] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#22c55e]"
             >
               <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              disabled={!selectedPath}
+              onClick={() => {
+                const fit = computeFitZoom();
+                if (fit !== null) onZoomChange(fit);
+              }}
+              title="화면에 맞게 줌 자동 조절"
+              aria-label="화면 맞춤"
+              className="flex items-center gap-1 border-l border-[#333a45] px-2 py-1.5 text-[11px] text-slate-300 hover:bg-[#222730] disabled:opacity-40 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#22c55e]"
+            >
+              <Maximize2 className="h-3 w-3" aria-hidden="true" />
+              <span>맞춤</span>
             </button>
           </div>
         </div>

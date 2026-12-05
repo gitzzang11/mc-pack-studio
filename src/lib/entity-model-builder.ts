@@ -100,6 +100,7 @@ function addMinecraftBox(
   const [ox, oy, oz] = box.origin;
   const [dx, dy, dz] = box.size;
   const [u, v] = box.uv;
+  // 엔티티 모델 UV는 64x32/64x64/128x128 기준 좌표계이므로 고해상도(2x, 4x, 8x 등)에서도 정규화 비율이 그대로 유지됨
   const { texW, texH, texturePath } = box;
 
   const x0 = ox - inf;
@@ -629,8 +630,8 @@ export async function buildEquippedWearableModel(
     addHumanoidGeometry(
       quads,
       stevePath,
-      steveImg.naturalWidth || 64,
-      steveImg.naturalHeight || 64
+      64,
+      (steveImg.naturalHeight || 64) <= (steveImg.naturalWidth || 64) / 2 ? 32 : 64
     );
   }
 
@@ -640,8 +641,8 @@ export async function buildEquippedWearableModel(
       quads,
       wearable.slot,
       wearable.equipmentTexturePath,
-      eqImg.naturalWidth || 64,
-      eqImg.naturalHeight || 32
+      64,
+      32
     );
   }
 
@@ -674,9 +675,17 @@ export async function buildEntityModel(
 
   const textures = new Map<string, HTMLImageElement>([[selectedPath, img]]);
   const quads: ResolvedModelQuad[] = [];
-  const texW = img.naturalWidth || 64;
-  const texH = img.naturalHeight || 64;
+  const rawW = img.naturalWidth || 64;
+  const rawH = img.naturalHeight || 64;
   const lower = selectedPath.toLowerCase();
+
+  // 고해상도 리소스팩(128x64, 256x128, 256x256 등)에서도 기준 UV 좌표계(64x32 / 64x64 / 128x128)를 유지
+  const texW = /\/iron_golem\//.test(lower) ? 128 : 64;
+  const texH = /\/iron_golem\//.test(lower)
+    ? 128
+    : rawH <= rawW / 2
+      ? 32
+      : 64;
 
   let modelLabel = "엔티티";
 

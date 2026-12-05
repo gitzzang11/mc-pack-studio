@@ -192,9 +192,18 @@ function buildExtrudedItemMesh(img: HTMLImageElement): {
   vertices: Float32Array;
   vertexCount: number;
 } {
-  const width = img.naturalWidth || img.width || 16;
-  const fullHeight = img.naturalHeight || img.height || 16;
-  const height = fullHeight > width ? width : fullHeight;
+  const srcWidth = img.naturalWidth || img.width || 16;
+  const srcFullHeight = img.naturalHeight || img.height || 16;
+  const srcHeight = srcFullHeight > srcWidth ? srcWidth : srcFullHeight;
+
+  // 128x128 / 256x256 고해상도 아이템도 WebGL 프리즈 없이 즉시 렌더링되도록 3D 복셀 메시 샘플링 상한을 64x64로 유지
+  const maxSampleDim = 64;
+  const scaleFactor =
+    Math.max(srcWidth, srcHeight) > maxSampleDim
+      ? maxSampleDim / Math.max(srcWidth, srcHeight)
+      : 1;
+  const width = Math.max(1, Math.round(srcWidth * scaleFactor));
+  const height = Math.max(1, Math.round(srcHeight * scaleFactor));
 
   const offscreen = document.createElement("canvas");
   offscreen.width = width;
@@ -203,7 +212,7 @@ function buildExtrudedItemMesh(img: HTMLImageElement): {
   if (!ctx) return { vertices: new Float32Array(0), vertexCount: 0 };
 
   ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(img, 0, 0, width, height, 0, 0, width, height);
+  ctx.drawImage(img, 0, 0, srcWidth, srcHeight, 0, 0, width, height);
   const pixels = ctx.getImageData(0, 0, width, height).data;
 
   const maxDim = Math.max(width, height);
