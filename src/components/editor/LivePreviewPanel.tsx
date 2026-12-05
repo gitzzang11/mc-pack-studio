@@ -221,39 +221,39 @@ export function LivePreviewPanel({
       aria-labelledby="preview-heading"
       className="border-b border-[#333a45] pb-3.5"
     >
-      <div className="mb-2 flex items-center justify-between">
+      <div className="mb-2 flex items-center justify-between gap-2">
         <h2
           id="preview-heading"
-          className="text-[11px] font-bold uppercase tracking-wider text-slate-400"
+          className="whitespace-nowrap text-[11px] font-bold uppercase tracking-wider text-slate-400"
         >
-          실시간 3D 미리보기
+          3D 미리보기
         </h2>
 
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
             aria-pressed={mode === "3d"}
             onClick={() => setMode("3d")}
-            className={`flex items-center gap-1 border px-1.5 py-0.5 text-[10px] font-medium ${
+            className={`flex shrink-0 items-center gap-1 whitespace-nowrap border px-1.5 py-0.5 text-[10px] font-medium ${
               mode === "3d"
                 ? "border-[#22c55e] bg-[#22c55e]/15 text-emerald-300"
                 : "border-[#333a45] bg-[#13161b] text-slate-400 hover:text-slate-200"
             }`}
           >
-            <Box className="h-3 w-3" aria-hidden="true" />
+            <Box className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span>3D</span>
           </button>
           <button
             type="button"
             aria-pressed={mode === "tile"}
             onClick={() => setMode("tile")}
-            className={`flex items-center gap-1 border px-1.5 py-0.5 text-[10px] font-medium ${
+            className={`flex shrink-0 items-center gap-1 whitespace-nowrap border px-1.5 py-0.5 text-[10px] font-medium ${
               mode === "tile"
                 ? "border-[#22c55e] bg-[#22c55e]/15 text-emerald-300"
                 : "border-[#333a45] bg-[#13161b] text-slate-400 hover:text-slate-200"
             }`}
           >
-            <Grid2X2 className="h-3 w-3" aria-hidden="true" />
+            <Grid2X2 className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span>타일</span>
           </button>
           <button
@@ -265,10 +265,10 @@ export function LivePreviewPanel({
             }}
             title="미리보기 창 크게 보기"
             aria-label="미리보기 창 크게 보기"
-            className="flex items-center gap-1 border border-[#333a45] bg-[#13161b] px-1.5 py-0.5 text-[10px] font-medium text-slate-300 hover:border-[#22c55e] hover:text-emerald-300 disabled:opacity-40"
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap border border-[#333a45] bg-[#13161b] px-1.5 py-0.5 text-[10px] font-medium text-slate-300 hover:border-[#22c55e] hover:text-emerald-300 disabled:opacity-40"
           >
-            <Maximize2 className="h-3 w-3" aria-hidden="true" />
-            <span>확대</span>
+            <Maximize2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>크게</span>
           </button>
         </div>
       </div>
