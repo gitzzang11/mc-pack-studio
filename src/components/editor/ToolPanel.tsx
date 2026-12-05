@@ -16,7 +16,11 @@ import {
 import { ColorWheelPicker } from "@/components/editor/ColorWheelPicker";
 import { LivePreviewPanel } from "@/components/editor/LivePreviewPanel";
 import { generateSimilarColors, MINECRAFT_PALETTE } from "@/lib/pixel-utils";
-import type { CanvasTransformMode, EditorTool } from "@/types/editor";
+import type {
+  CanvasTransformMode,
+  EditorTool,
+  ImageImportMode,
+} from "@/types/editor";
 
 interface ToolPanelProps {
   activeTool: EditorTool;
@@ -37,7 +41,7 @@ interface ToolPanelProps {
   onSelectTexturePath?: (path: string) => void;
   onTransformCanvas: (mode: CanvasTransformMode) => void;
   onResizeTexture: (targetWidth: number) => void;
-  onImportImage: (file: File) => void;
+  onImportImage: (file: File, mode: ImageImportMode) => void;
   onResetTexture: () => void;
 }
 
@@ -82,8 +86,16 @@ const TOOLS: {
   {
     id: "image_import",
     label: "🖼️ 사진 픽셀화",
-    shortcut: "IMG",
+    shortcut: "도트",
     description: "외부 사진(JPG, PNG)을 현재 캔버스 크기에 맞춰 도트로 픽셀화",
+    icon: ImagePlus,
+  },
+  {
+    id: "image_add",
+    label: "📷 사진 추가",
+    shortcut: "HD",
+    description:
+      "사진 디테일을 유지해 256×256 고화질 캔버스에 부드럽게 적용",
     icon: ImagePlus,
   },
 ];
@@ -111,6 +123,7 @@ export const ToolPanel = memo(function ToolPanel({
   onResetTexture,
 }: ToolPanelProps) {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingImportModeRef = useRef<ImageImportMode>("pixelated");
   const similarColors = useMemo(
     () => generateSimilarColors(activeColor, 8),
     [activeColor]
@@ -143,7 +156,10 @@ export const ToolPanel = memo(function ToolPanel({
           {TOOLS.map((tool) => {
             const Icon = tool.icon;
             const isSelected = activeTool === tool.id;
-            const isImageImport = tool.id === "image_import";
+            const isImageImport =
+              tool.id === "image_import" || tool.id === "image_add";
+            const importMode: ImageImportMode =
+              tool.id === "image_add" ? "hd" : "pixelated";
             return (
               <button
                 key={tool.id}
@@ -154,27 +170,34 @@ export const ToolPanel = memo(function ToolPanel({
                 onClick={() => {
                   onSelectTool(tool.id);
                   if (isImageImport) {
+                    pendingImportModeRef.current = importMode;
                     imageInputRef.current?.click();
                   }
                 }}
-                className={`mc-button flex items-center justify-between px-2.5 py-2 text-left transition-colors disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#22c55e] ${
-                  isImageImport ? "col-span-2" : ""
-                } ${
+                className={`mc-button flex items-center justify-between px-2 py-2 text-left transition-colors disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#22c55e] ${
                   isSelected
                     ? "border-[#22c55e] bg-[#22c55e]/15 text-emerald-200"
                     : "bg-[#222730] text-slate-200 hover:bg-[#2c3340]"
                 }`}
               >
-                <span className="flex items-center gap-1.5">
-                  <Icon
-                    className={`h-3.5 w-3.5 ${
-                      isSelected ? "text-emerald-400" : "text-slate-300"
+                <span className="flex items-center gap-1 min-w-0">
+                  {!isImageImport && (
+                    <Icon
+                      className={`h-3.5 w-3.5 shrink-0 ${
+                        isSelected ? "text-emerald-400" : "text-slate-300"
+                      }`}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span
+                    className={`whitespace-nowrap font-semibold ${
+                      isImageImport ? "text-[11px]" : "text-xs"
                     }`}
-                    aria-hidden="true"
-                  />
-                  <span className="text-xs font-semibold">{tool.label}</span>
+                  >
+                    {tool.label}
+                  </span>
                 </span>
-                <kbd className="border border-[#333a45] bg-[#0f1115] px-1 py-0.5 font-mono text-[10px] text-slate-300">
+                <kbd className="shrink-0 border border-[#333a45] bg-[#0f1115] px-1 py-0.5 font-mono text-[10px] text-slate-300">
                   {tool.shortcut}
                 </kbd>
               </button>
@@ -187,12 +210,12 @@ export const ToolPanel = memo(function ToolPanel({
           type="file"
           accept="image/*"
           className="hidden"
-          aria-label="픽셀화할 외부 이미지 선택"
+          aria-label="불러올 외부 사진 선택"
           onChange={(event) => {
             const file = event.target.files?.[0];
             event.target.value = "";
             if (file) {
-              onImportImage(file);
+              onImportImage(file, pendingImportModeRef.current);
             }
           }}
         />

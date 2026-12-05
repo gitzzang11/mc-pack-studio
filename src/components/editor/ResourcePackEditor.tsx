@@ -719,8 +719,8 @@ export function ResourcePackEditor() {
           onResizeTexture={(targetWidth) => {
             void resizeCurrentTexture(targetWidth);
           }}
-          onImportImage={(file) => {
-            void importImageToCanvas(file);
+          onImportImage={(file, mode) => {
+            void importImageToCanvas(file, mode);
           }}
           onResetTexture={handleResetTextureClick}
         />

@@ -389,7 +389,7 @@ export function PixelCanvasArea({
                   cursor:
                     activeTool === "picker" || activeTool === "fill"
                       ? "crosshair"
-                      : activeTool === "image_import"
+                      : activeTool === "image_import" || activeTool === "image_add"
                         ? "default"
                         : "cell",
                 }}

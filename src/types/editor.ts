@@ -1,4 +1,12 @@
-export type EditorTool = "pen" | "eraser" | "fill" | "picker" | "image_import";
+export type EditorTool =
+  | "pen"
+  | "eraser"
+  | "fill"
+  | "picker"
+  | "image_import"
+  | "image_add";
+
+export type ImageImportMode = "pixelated" | "hd";
 
 export type PackFilter = "all" | "block" | "item" | "other" | "modified";
 

@@ -18,6 +18,7 @@ import type {
   CanvasViewMode,
   CursorPosition,
   EditorTool,
+  ImageImportMode,
   NetFaceSlot,
 } from "@/types/editor";
 
@@ -668,7 +669,8 @@ export function usePixelEditor({
       if (
         event.button !== 0 ||
         isLoadingTexture ||
-        activeTool === "image_import"
+        activeTool === "image_import" ||
+        activeTool === "image_add"
       ) {
         return;
       }
@@ -956,9 +958,10 @@ export function usePixelEditor({
   ]);
 
   const importImageToCanvas = useCallback(
-    async (file: File) => {
+    async (file: File, mode: ImageImportMode = "pixelated") => {
       if (!selectedPath || isLoadingTexture) return;
 
+      const isHd = mode === "hd";
       const objectUrl = URL.createObjectURL(file);
       try {
         const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -975,19 +978,44 @@ export function usePixelEditor({
 
         if (viewMode === "net") {
           const buf = netBuffersRef.current.get(selectedPath);
+          const mainCanvas = canvasRef.current;
           const bCtx = buf?.getContext("2d", { willReadFrequently: true });
-          if (!buf || !bCtx) return;
+          if (!buf || !bCtx || !mainCanvas) return;
 
           captureNetBeforeSnapshots();
-          const bufH = buf.height > buf.width ? buf.width : buf.height;
-          // 핵심: 부드러운 보간을 꺼서 마인크래프트 도트 픽셀화(계단 현상) 적용
-          bCtx.imageSmoothingEnabled = false;
-          bCtx.clearRect(0, 0, buf.width, bufH);
-          bCtx.drawImage(img, 0, 0, buf.width, bufH);
+
+          let targetW = buf.width;
+          let targetH = buf.height > buf.width ? buf.width : buf.height;
+
+          if (isHd && buf.width < 256) {
+            const nextSize = resizeCanvasPixels(buf, 256);
+            targetW = nextSize.width;
+            targetH =
+              nextSize.height > nextSize.width ? nextSize.width : nextSize.height;
+            netFaceSizeRef.current = { width: targetW, height: targetH };
+            setNetFaceSize({ width: targetW, height: targetH });
+
+            const netW = targetW * 4;
+            const netH = targetH * 3;
+            mainCanvas.width = netW;
+            mainCanvas.height = netH;
+            updateDimensions(netW, netH);
+          }
+
+          bCtx.imageSmoothingEnabled = isHd;
+          if (isHd) {
+            bCtx.imageSmoothingQuality = "high";
+          }
+          bCtx.clearRect(0, 0, targetW, targetH);
+          bCtx.drawImage(img, 0, 0, targetW, targetH);
           netTouchedPathsRef.current.add(selectedPath);
           blitAllSlotsToNetCanvas(selectedPath);
           await commitNetTransaction();
-          onSuccess?.("사진이 픽셀화되어 적용되었습니다.");
+          onSuccess?.(
+            isHd
+              ? `사진이 고화질(${targetW}×${targetH})로 적용되었습니다.`
+              : "사진이 픽셀화되어 적용되었습니다."
+          );
           return;
         }
 
@@ -995,12 +1023,32 @@ export function usePixelEditor({
         const ctx = canvas?.getContext("2d", { willReadFrequently: true });
         if (!canvas || !ctx) return;
 
-        // 핵심: 부드러운 보간을 꺼서 현재 캔버스 해상도(예: 16x16)에 맞춰 도트 픽셀화
-        ctx.imageSmoothingEnabled = false;
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const curW = canvas.width || 16;
+        const curH = canvas.height || 16;
+        const targetW = isHd && curW < 256 ? 256 : curW;
+        const targetH =
+          targetW === curW
+            ? curH
+            : Math.max(1, Math.round((curH / curW) * targetW));
+
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
+          updateDimensions(targetW, targetH);
+        }
+
+        ctx.imageSmoothingEnabled = isHd;
+        if (isHd) {
+          ctx.imageSmoothingQuality = "high";
+        }
+        ctx.clearRect(0, 0, targetW, targetH);
+        ctx.drawImage(img, 0, 0, targetW, targetH);
         await commitSingleSnapshot();
-        onSuccess?.("사진이 픽셀화되어 적용되었습니다.");
+        onSuccess?.(
+          isHd
+            ? `사진이 고화질(${targetW}×${targetH})로 적용되었습니다.`
+            : "사진이 픽셀화되어 적용되었습니다."
+        );
       } catch (error) {
         const message =
           error instanceof Error
@@ -1020,6 +1068,7 @@ export function usePixelEditor({
       onError,
       onSuccess,
       selectedPath,
+      updateDimensions,
       viewMode,
     ]
   );
