@@ -1,0 +1,1035 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import type JSZip from "jszip";
+import { resolveBlockFacePaths } from "@/lib/block-face-resolver";
+import {
+  canvasToPngBlob,
+  floodFillPixels,
+  getLinePixels,
+  loadImageFromBlob,
+  rgbaToHex,
+  transformCanvasPixels,
+} from "@/lib/pixel-utils";
+import type {
+  CanvasTransformMode,
+  CanvasViewMode,
+  CursorPosition,
+  EditorTool,
+  NetFaceSlot,
+} from "@/types/editor";
+
+const MAX_HISTORY_STEPS = 50;
+
+interface PathHistory {
+  stack: ImageData[];
+  index: number;
+}
+
+interface NetTransactionChange {
+  path: string;
+  before: ImageData;
+  after: ImageData;
+}
+
+interface NetHistory {
+  stack: NetTransactionChange[][];
+  index: number;
+}
+
+export interface HoveredFaceInfo {
+  label: string;
+  path: string;
+  localX: number;
+  localY: number;
+}
+
+interface UsePixelEditorOptions {
+  selectedPath: string | null;
+  viewMode: CanvasViewMode;
+  zipInstance: JSZip | null;
+  modifiedTextures: Map<string, Blob>;
+  activeTool: EditorTool;
+  activeColor: string;
+  onPickColor: (hex: string) => void;
+  onCursorMove: (pos: CursorPosition | null, face?: HoveredFaceInfo | null) => void;
+  onCanvasSizeChange: (size: { width: number; height: number }) => void;
+  onCommitTextures: (updates: { path: string; blob: Blob }[]) => void;
+  onResetTexture?: (path: string) => void;
+  onError?: (message: string) => void;
+}
+
+function buildNetSlots(
+  selectedPath: string,
+  zipInstance: JSZip | null,
+  modifiedTextures: Map<string, Blob>
+): NetFaceSlot[] {
+  const faces = resolveBlockFacePaths(selectedPath, zipInstance, modifiedTextures);
+  return [
+    { key: "top", label: "TOP", col: 1, row: 0, path: faces.top },
+    { key: "left", label: "LEFT", col: 0, row: 1, path: faces.left },
+    { key: "front", label: "FRONT", col: 1, row: 1, path: faces.front },
+    { key: "right", label: "RIGHT", col: 2, row: 1, path: faces.right },
+    { key: "back", label: "BACK", col: 3, row: 1, path: faces.back },
+    { key: "bottom", label: "BOTTOM", col: 1, row: 2, path: faces.bottom },
+  ];
+}
+
+function cloneImageData(src: ImageData): ImageData {
+  return new ImageData(new Uint8ClampedArray(src.data), src.width, src.height);
+}
+
+export function usePixelEditor({
+  selectedPath,
+  viewMode,
+  zipInstance,
+  modifiedTextures,
+  activeTool,
+  activeColor,
+  onPickColor,
+  onCursorMove,
+  onCanvasSizeChange,
+  onCommitTextures,
+  onResetTexture,
+  onError,
+}: UsePixelEditorOptions) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const modifiedTexturesRef = useRef(modifiedTextures);
+
+  useEffect(() => {
+    modifiedTexturesRef.current = modifiedTextures;
+  }, [modifiedTextures]);
+
+  // 텍스처 경로별 영구 실행취소/다시실행 스택 (블록 전환 시에도 유지)
+  const perPathHistoryRef = useRef<Map<string, PathHistory>>(new Map());
+  // 전개도(6면) 편집용 트랜잭션 히스토리 스택
+  const netHistoryRef = useRef<Map<string, NetHistory>>(new Map());
+
+  // 전개도 모드에서 각 고유 텍스처별 오프스크린 버퍼
+  const netBuffersRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  const netSlotsRef = useRef<NetFaceSlot[]>([]);
+  const netFaceSizeRef = useRef<{ width: number; height: number }>({
+    width: 16,
+    height: 16,
+  });
+  const netBeforeMapRef = useRef<Map<string, ImageData>>(new Map());
+  const netTouchedPathsRef = useRef<Set<string>>(new Set());
+  const netKeyRef = useRef<string>("");
+
+  const isDrawingRef = useRef(false);
+  const lastPixelRef = useRef<CursorPosition | null>(null);
+  const hasDrawnRef = useRef(false);
+
+  const [canvasSize, setCanvasSize] = useState({ width: 16, height: 16 });
+  const [netFaceSize, setNetFaceSize] = useState({ width: 16, height: 16 });
+  const [netSlots, setNetSlots] = useState<NetFaceSlot[]>([]);
+  const [isLoadingTexture, setIsLoadingTexture] = useState(false);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+  const [livePreviewUrl, setLivePreviewUrl] = useState<string | null>(null);
+
+  // 새 리소스팩이 로드될 때만 히스토리 초기화
+  useEffect(() => {
+    perPathHistoryRef.current.clear();
+    netHistoryRef.current.clear();
+  }, [zipInstance]);
+
+  const syncLivePreview = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || canvas.width === 0 || canvas.height === 0) {
+      setLivePreviewUrl(null);
+      return;
+    }
+
+    if (viewMode === "net" && selectedPath) {
+      const activeBuffer = netBuffersRef.current.get(selectedPath);
+      setLivePreviewUrl(activeBuffer ? activeBuffer.toDataURL("image/png") : null);
+      return;
+    }
+
+    setLivePreviewUrl(canvas.toDataURL("image/png"));
+  }, [selectedPath, viewMode]);
+
+  const syncHistoryFlags = useCallback(() => {
+    if (viewMode === "net") {
+      const nh = netHistoryRef.current.get(netKeyRef.current);
+      if (!nh) {
+        setCanUndo(false);
+        setCanRedo(false);
+        return;
+      }
+      setCanUndo(nh.index >= 0);
+      setCanRedo(nh.index < nh.stack.length - 1);
+      return;
+    }
+
+    if (!selectedPath) {
+      setCanUndo(false);
+      setCanRedo(false);
+      return;
+    }
+    const ph = perPathHistoryRef.current.get(selectedPath);
+    setCanUndo(Boolean(ph && ph.index > 0));
+    setCanRedo(Boolean(ph && ph.index >= 0 && ph.index < ph.stack.length - 1));
+  }, [selectedPath, viewMode]);
+
+  const updateDimensions = useCallback(
+    (width: number, height: number) => {
+      const next = { width, height };
+      setCanvasSize(next);
+      onCanvasSizeChange(next);
+    },
+    [onCanvasSizeChange]
+  );
+
+  const pushPathHistorySnapshot = useCallback((path: string, snapshot: ImageData) => {
+    let entry = perPathHistoryRef.current.get(path);
+    if (!entry) {
+      entry = { stack: [cloneImageData(snapshot)], index: 0 };
+      perPathHistoryRef.current.set(path, entry);
+      return;
+    }
+
+    const trimmed = entry.stack.slice(0, entry.index + 1);
+    trimmed.push(cloneImageData(snapshot));
+    if (trimmed.length > MAX_HISTORY_STEPS) {
+      trimmed.shift();
+    }
+    entry.stack = trimmed;
+    entry.index = trimmed.length - 1;
+  }, []);
+
+  const blitAllSlotsToNetCanvas = useCallback((onlyPath?: string) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return;
+
+    const { width: fw, height: fh } = netFaceSizeRef.current;
+    ctx.imageSmoothingEnabled = false;
+
+    for (const slot of netSlotsRef.current) {
+      if (onlyPath && slot.path !== onlyPath) continue;
+      const buf = netBuffersRef.current.get(slot.path);
+      if (!buf) continue;
+      const dx = slot.col * fw;
+      const dy = slot.row * fh;
+      ctx.clearRect(dx, dy, fw, fh);
+      ctx.drawImage(buf, 0, 0, buf.width, buf.height, dx, dy, fw, fh);
+    }
+  }, []);
+
+  // 선택된 텍스처 / 모드에 따라 단일 캔버스 또는 6면 전개도 캔버스 로드
+  useEffect(() => {
+    let cancelled = false;
+    const canvas = canvasRef.current;
+
+    if (!selectedPath || !canvas || !zipInstance) {
+      setNetSlots([]);
+      netSlotsRef.current = [];
+      netBuffersRef.current.clear();
+      setCanUndo(false);
+      setCanRedo(false);
+      setLivePreviewUrl(null);
+      return;
+    }
+
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return;
+
+    const loadSingle = async () => {
+      setIsLoadingTexture(true);
+      try {
+        setNetSlots([]);
+        netSlotsRef.current = [];
+
+        const existingHistory = perPathHistoryRef.current.get(selectedPath);
+        if (existingHistory && existingHistory.stack.length > 0) {
+          const currentSnapshot = existingHistory.stack[existingHistory.index];
+          canvas.width = currentSnapshot.width;
+          canvas.height = currentSnapshot.height;
+          ctx.imageSmoothingEnabled = false;
+          ctx.putImageData(currentSnapshot, 0, 0);
+          updateDimensions(currentSnapshot.width, currentSnapshot.height);
+          syncHistoryFlags();
+          syncLivePreview();
+          return;
+        }
+
+        const editedBlob = modifiedTexturesRef.current.get(selectedPath);
+        const sourceBlob =
+          editedBlob ?? (await zipInstance.file(selectedPath)?.async("blob"));
+
+        if (!sourceBlob) {
+          throw new Error(`ZIP 내부에서 파일을 찾을 수 없습니다: ${selectedPath}`);
+        }
+
+        const img = await loadImageFromBlob(sourceBlob);
+        if (cancelled) return;
+
+        const width = img.naturalWidth || 16;
+        const height = img.naturalHeight || 16;
+        canvas.width = width;
+        canvas.height = height;
+        ctx.imageSmoothingEnabled = false;
+        ctx.clearRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0);
+        updateDimensions(width, height);
+
+        const initialSnapshot = ctx.getImageData(0, 0, width, height);
+        perPathHistoryRef.current.set(selectedPath, {
+          stack: [cloneImageData(initialSnapshot)],
+          index: 0,
+        });
+        syncHistoryFlags();
+        syncLivePreview();
+      } catch (error) {
+        if (cancelled) return;
+        const message =
+          error instanceof Error
+            ? error.message
+            : "텍스처를 캔버스에 불러오는 중 오류가 발생했습니다.";
+        onError?.(message);
+      } finally {
+        if (!cancelled) {
+          setIsLoadingTexture(false);
+        }
+      }
+    };
+
+    const loadNet = async () => {
+      setIsLoadingTexture(true);
+      try {
+        const slots = buildNetSlots(
+          selectedPath,
+          zipInstance,
+          modifiedTexturesRef.current
+        );
+        const uniquePaths = Array.from(new Set(slots.map((s) => s.path))).sort();
+        const nextNetKey = uniquePaths.join("|");
+
+        const buffers = new Map<string, HTMLCanvasElement>();
+        let baseW = 16;
+        let baseH = 16;
+
+        await Promise.all(
+          uniquePaths.map(async (path) => {
+            const existingPathHist = perPathHistoryRef.current.get(path);
+            const off = document.createElement("canvas");
+            const offCtx = off.getContext("2d", { willReadFrequently: true });
+            if (!offCtx) return;
+
+            if (existingPathHist && existingPathHist.stack.length > 0) {
+              const snap = existingPathHist.stack[existingPathHist.index];
+              off.width = snap.width;
+              off.height = snap.height;
+              offCtx.imageSmoothingEnabled = false;
+              offCtx.putImageData(snap, 0, 0);
+              if (path === selectedPath) {
+                baseW = snap.width;
+                baseH = snap.height;
+              }
+              buffers.set(path, off);
+              return;
+            }
+
+            const blob =
+              modifiedTexturesRef.current.get(path) ??
+              (await zipInstance.file(path)?.async("blob"));
+            if (!blob) return;
+
+            const img = await loadImageFromBlob(blob);
+            if (cancelled) return;
+
+            const w = img.naturalWidth || 16;
+            const h = img.naturalHeight || 16;
+            off.width = w;
+            off.height = h;
+            offCtx.imageSmoothingEnabled = false;
+            offCtx.clearRect(0, 0, w, h);
+            offCtx.drawImage(img, 0, 0);
+            if (path === selectedPath) {
+              baseW = w;
+              baseH = h;
+            }
+
+            const initSnap = offCtx.getImageData(0, 0, w, h);
+            perPathHistoryRef.current.set(path, {
+              stack: [cloneImageData(initSnap)],
+              index: 0,
+            });
+            buffers.set(path, off);
+          })
+        );
+
+        if (cancelled) return;
+
+        // 정사각형이 아닌 애니메이션 스트립 등 예외가 있으면 첫 프레임 크기 기준 정규화
+        const faceW = baseW;
+        const faceH = baseH > baseW ? baseW : baseH;
+
+        netKeyRef.current = nextNetKey;
+        netSlotsRef.current = slots;
+        netBuffersRef.current = buffers;
+        netFaceSizeRef.current = { width: faceW, height: faceH };
+        setNetSlots(slots);
+        setNetFaceSize({ width: faceW, height: faceH });
+
+        const netW = faceW * 4;
+        const netH = faceH * 3;
+        canvas.width = netW;
+        canvas.height = netH;
+        ctx.imageSmoothingEnabled = false;
+        ctx.clearRect(0, 0, netW, netH);
+
+        for (const slot of slots) {
+          const buf = buffers.get(slot.path);
+          if (!buf) continue;
+          ctx.drawImage(
+            buf,
+            0,
+            0,
+            Math.min(buf.width, faceW),
+            Math.min(buf.height, faceH),
+            slot.col * faceW,
+            slot.row * faceH,
+            faceW,
+            faceH
+          );
+        }
+
+        if (!netHistoryRef.current.has(nextNetKey)) {
+          netHistoryRef.current.set(nextNetKey, { stack: [], index: -1 });
+        }
+
+        updateDimensions(netW, netH);
+        syncHistoryFlags();
+        syncLivePreview();
+      } catch (error) {
+        if (cancelled) return;
+        const message =
+          error instanceof Error
+            ? error.message
+            : "블록 전개도를 불러오는 중 오류가 발생했습니다.";
+        onError?.(message);
+      } finally {
+        if (!cancelled) {
+          setIsLoadingTexture(false);
+        }
+      }
+    };
+
+    if (viewMode === "net") {
+      void loadNet();
+    } else {
+      void loadSingle();
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    selectedPath,
+    viewMode,
+    zipInstance,
+    onError,
+    syncHistoryFlags,
+    syncLivePreview,
+    updateDimensions,
+  ]);
+
+  const getPixelCoordinates = useCallback(
+    (clientX: number, clientY: number): CursorPosition | null => {
+      const canvas = canvasRef.current;
+      if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
+
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return null;
+
+      const x = Math.floor(((clientX - rect.left) / rect.width) * canvas.width);
+      const y = Math.floor(((clientY - rect.top) / rect.height) * canvas.height);
+
+      if (x < 0 || x >= canvas.width || y < 0 || y >= canvas.height) {
+        return null;
+      }
+
+      return { x, y };
+    },
+    []
+  );
+
+  const resolveSlotAtNetPixel = useCallback(
+    (nx: number, ny: number): { slot: NetFaceSlot; localX: number; localY: number } | null => {
+      const { width: fw, height: fh } = netFaceSizeRef.current;
+      const col = Math.floor(nx / fw);
+      const row = Math.floor(ny / fh);
+      const slot = netSlotsRef.current.find((s) => s.col === col && s.row === row);
+      if (!slot) return null;
+      return {
+        slot,
+        localX: nx - col * fw,
+        localY: ny - row * fh,
+      };
+    },
+    []
+  );
+
+  const reportCursor = useCallback(
+    (coords: CursorPosition | null) => {
+      if (!coords) {
+        onCursorMove(null, null);
+        return;
+      }
+
+      if (viewMode === "net") {
+        const hit = resolveSlotAtNetPixel(coords.x, coords.y);
+        onCursorMove(
+          coords,
+          hit
+            ? {
+                label: hit.slot.label,
+                path: hit.slot.path,
+                localX: hit.localX,
+                localY: hit.localY,
+              }
+            : null
+        );
+      } else {
+        onCursorMove(coords, null);
+      }
+    },
+    [onCursorMove, resolveSlotAtNetPixel, viewMode]
+  );
+
+  const captureNetBeforeSnapshots = useCallback(() => {
+    netBeforeMapRef.current.clear();
+    netTouchedPathsRef.current.clear();
+    for (const [path, buf] of netBuffersRef.current.entries()) {
+      const bCtx = buf.getContext("2d", { willReadFrequently: true });
+      if (!bCtx) continue;
+      netBeforeMapRef.current.set(
+        path,
+        bCtx.getImageData(0, 0, buf.width, buf.height)
+      );
+    }
+  }, []);
+
+  const commitNetTransaction = useCallback(async () => {
+    const touched = Array.from(netTouchedPathsRef.current);
+    netTouchedPathsRef.current.clear();
+    if (touched.length === 0) return;
+
+    const changes: NetTransactionChange[] = [];
+    const blobUpdates: { path: string; blob: Blob }[] = [];
+
+    for (const path of touched) {
+      const buf = netBuffersRef.current.get(path);
+      const before = netBeforeMapRef.current.get(path);
+      const bCtx = buf?.getContext("2d", { willReadFrequently: true });
+      if (!buf || !before || !bCtx) continue;
+
+      const after = bCtx.getImageData(0, 0, buf.width, buf.height);
+      changes.push({
+        path,
+        before: cloneImageData(before),
+        after: cloneImageData(after),
+      });
+
+      pushPathHistorySnapshot(path, after);
+      const blob = await canvasToPngBlob(buf);
+      blobUpdates.push({ path, blob });
+    }
+
+    if (changes.length > 0) {
+      const key = netKeyRef.current;
+      let nh = netHistoryRef.current.get(key);
+      if (!nh) {
+        nh = { stack: [], index: -1 };
+        netHistoryRef.current.set(key, nh);
+      }
+      const trimmed = nh.stack.slice(0, nh.index + 1);
+      trimmed.push(changes);
+      if (trimmed.length > MAX_HISTORY_STEPS) {
+        trimmed.shift();
+      }
+      nh.stack = trimmed;
+      nh.index = trimmed.length - 1;
+    }
+
+    syncHistoryFlags();
+    syncLivePreview();
+
+    if (blobUpdates.length > 0) {
+      onCommitTextures(blobUpdates);
+    }
+  }, [onCommitTextures, pushPathHistorySnapshot, syncHistoryFlags, syncLivePreview]);
+
+  const commitSingleSnapshot = useCallback(async () => {
+    const canvas = canvasRef.current;
+    if (!canvas || !selectedPath) return;
+
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return;
+
+    const snapshot = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    pushPathHistorySnapshot(selectedPath, snapshot);
+    syncHistoryFlags();
+    syncLivePreview();
+
+    try {
+      const blob = await canvasToPngBlob(canvas);
+      onCommitTextures([{ path: selectedPath, blob }]);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "텍스처 저장에 실패했습니다.";
+      onError?.(message);
+    }
+  }, [
+    onCommitTextures,
+    onError,
+    pushPathHistorySnapshot,
+    selectedPath,
+    syncHistoryFlags,
+    syncLivePreview,
+  ]);
+
+  const applyToolAtPixel = useCallback(
+    (x: number, y: number) => {
+      if (viewMode === "net") {
+        const hit = resolveSlotAtNetPixel(x, y);
+        if (!hit) return;
+
+        const buf = netBuffersRef.current.get(hit.slot.path);
+        const bCtx = buf?.getContext("2d", { willReadFrequently: true });
+        if (!buf || !bCtx) return;
+
+        bCtx.imageSmoothingEnabled = false;
+
+        if (activeTool === "pen") {
+          bCtx.fillStyle = activeColor;
+          bCtx.fillRect(hit.localX, hit.localY, 1, 1);
+          netTouchedPathsRef.current.add(hit.slot.path);
+          hasDrawnRef.current = true;
+          blitAllSlotsToNetCanvas(hit.slot.path);
+        } else if (activeTool === "eraser") {
+          bCtx.clearRect(hit.localX, hit.localY, 1, 1);
+          netTouchedPathsRef.current.add(hit.slot.path);
+          hasDrawnRef.current = true;
+          blitAllSlotsToNetCanvas(hit.slot.path);
+        } else if (activeTool === "picker") {
+          const pixel = bCtx.getImageData(hit.localX, hit.localY, 1, 1).data;
+          if (pixel[3] > 0) {
+            onPickColor(rgbaToHex(pixel[0], pixel[1], pixel[2]));
+          }
+        }
+        return;
+      }
+
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (!ctx) return;
+
+      ctx.imageSmoothingEnabled = false;
+
+      if (activeTool === "pen") {
+        ctx.fillStyle = activeColor;
+        ctx.fillRect(x, y, 1, 1);
+        hasDrawnRef.current = true;
+      } else if (activeTool === "eraser") {
+        ctx.clearRect(x, y, 1, 1);
+        hasDrawnRef.current = true;
+      } else if (activeTool === "picker") {
+        const pixel = ctx.getImageData(x, y, 1, 1).data;
+        if (pixel[3] > 0) {
+          onPickColor(rgbaToHex(pixel[0], pixel[1], pixel[2]));
+        }
+      }
+    },
+    [
+      activeColor,
+      activeTool,
+      blitAllSlotsToNetCanvas,
+      onPickColor,
+      resolveSlotAtNetPixel,
+      viewMode,
+    ]
+  );
+
+  const handlePointerDown = useCallback(
+    (event: React.PointerEvent<HTMLCanvasElement>) => {
+      if (event.button !== 0 || isLoadingTexture) return;
+
+      const coords = getPixelCoordinates(event.clientX, event.clientY);
+      if (!coords) return;
+
+      reportCursor(coords);
+
+      if (activeTool === "picker") {
+        applyToolAtPixel(coords.x, coords.y);
+        return;
+      }
+
+      if (activeTool === "fill") {
+        if (viewMode === "net") {
+          const hit = resolveSlotAtNetPixel(coords.x, coords.y);
+          if (!hit) return;
+          const buf = netBuffersRef.current.get(hit.slot.path);
+          const bCtx = buf?.getContext("2d", { willReadFrequently: true });
+          if (!buf || !bCtx) return;
+
+          captureNetBeforeSnapshots();
+          const changed = floodFillPixels(
+            bCtx,
+            buf.width,
+            buf.height,
+            hit.localX,
+            hit.localY,
+            activeColor
+          );
+          if (changed) {
+            netTouchedPathsRef.current.add(hit.slot.path);
+            blitAllSlotsToNetCanvas(hit.slot.path);
+            void commitNetTransaction();
+          }
+          return;
+        }
+
+        const canvas = canvasRef.current;
+        const ctx = canvas?.getContext("2d", { willReadFrequently: true });
+        if (canvas && ctx) {
+          const changed = floodFillPixels(
+            ctx,
+            canvas.width,
+            canvas.height,
+            coords.x,
+            coords.y,
+            activeColor
+          );
+          if (changed) {
+            void commitSingleSnapshot();
+          }
+        }
+        return;
+      }
+
+      if (viewMode === "net") {
+        captureNetBeforeSnapshots();
+      }
+
+      event.currentTarget.setPointerCapture(event.pointerId);
+      isDrawingRef.current = true;
+      hasDrawnRef.current = false;
+      lastPixelRef.current = coords;
+      applyToolAtPixel(coords.x, coords.y);
+      syncLivePreview();
+    },
+    [
+      activeColor,
+      activeTool,
+      applyToolAtPixel,
+      blitAllSlotsToNetCanvas,
+      captureNetBeforeSnapshots,
+      commitNetTransaction,
+      commitSingleSnapshot,
+      getPixelCoordinates,
+      isLoadingTexture,
+      reportCursor,
+      resolveSlotAtNetPixel,
+      syncLivePreview,
+      viewMode,
+    ]
+  );
+
+  const handlePointerMove = useCallback(
+    (event: React.PointerEvent<HTMLCanvasElement>) => {
+      const coords = getPixelCoordinates(event.clientX, event.clientY);
+      reportCursor(coords);
+
+      if (
+        !isDrawingRef.current ||
+        !coords ||
+        activeTool === "picker" ||
+        activeTool === "fill"
+      ) {
+        return;
+      }
+
+      const prev = lastPixelRef.current ?? coords;
+      const linePixels = getLinePixels(prev, coords);
+      for (const point of linePixels) {
+        applyToolAtPixel(point.x, point.y);
+      }
+      lastPixelRef.current = coords;
+      syncLivePreview();
+    },
+    [
+      activeTool,
+      applyToolAtPixel,
+      getPixelCoordinates,
+      reportCursor,
+      syncLivePreview,
+    ]
+  );
+
+  const handlePointerUp = useCallback(() => {
+    if (!isDrawingRef.current) return;
+
+    isDrawingRef.current = false;
+    lastPixelRef.current = null;
+
+    if (hasDrawnRef.current) {
+      hasDrawnRef.current = false;
+      if (viewMode === "net") {
+        void commitNetTransaction();
+      } else {
+        void commitSingleSnapshot();
+      }
+    }
+  }, [commitNetTransaction, commitSingleSnapshot, viewMode]);
+
+  const handlePointerLeave = useCallback(() => {
+    if (!isDrawingRef.current) {
+      onCursorMove(null, null);
+    }
+  }, [onCursorMove]);
+
+  const applyTransform = useCallback(
+    async (mode: CanvasTransformMode) => {
+      if (!selectedPath || isLoadingTexture) return;
+
+      if (viewMode === "net") {
+        const buf = netBuffersRef.current.get(selectedPath);
+        if (!buf) return;
+        captureNetBeforeSnapshots();
+        transformCanvasPixels(buf, mode);
+        netTouchedPathsRef.current.add(selectedPath);
+        blitAllSlotsToNetCanvas(selectedPath);
+        await commitNetTransaction();
+        return;
+      }
+
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const nextSize = transformCanvasPixels(canvas, mode);
+      updateDimensions(nextSize.width, nextSize.height);
+      await commitSingleSnapshot();
+    },
+    [
+      blitAllSlotsToNetCanvas,
+      captureNetBeforeSnapshots,
+      commitNetTransaction,
+      commitSingleSnapshot,
+      isLoadingTexture,
+      selectedPath,
+      updateDimensions,
+      viewMode,
+    ]
+  );
+
+  const resetCurrentTexture = useCallback(async () => {
+    const canvas = canvasRef.current;
+    if (!canvas || !selectedPath || !zipInstance) return;
+
+    const entry = zipInstance.file(selectedPath);
+    if (!entry) return;
+
+    try {
+      setIsLoadingTexture(true);
+      const blob = await entry.async("blob");
+      const img = await loadImageFromBlob(blob);
+
+      if (viewMode === "net") {
+        const buf = netBuffersRef.current.get(selectedPath);
+        const bCtx = buf?.getContext("2d", { willReadFrequently: true });
+        if (buf && bCtx) {
+          bCtx.imageSmoothingEnabled = false;
+          bCtx.clearRect(0, 0, buf.width, buf.height);
+          bCtx.drawImage(img, 0, 0, buf.width, buf.height);
+          const snap = bCtx.getImageData(0, 0, buf.width, buf.height);
+          perPathHistoryRef.current.set(selectedPath, {
+            stack: [cloneImageData(snap)],
+            index: 0,
+          });
+          blitAllSlotsToNetCanvas(selectedPath);
+        }
+      } else {
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        if (!ctx) return;
+
+        const width = img.naturalWidth || 16;
+        const height = img.naturalHeight || 16;
+        canvas.width = width;
+        canvas.height = height;
+        ctx.imageSmoothingEnabled = false;
+        ctx.clearRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0);
+        updateDimensions(width, height);
+
+        const snapshot = ctx.getImageData(0, 0, width, height);
+        perPathHistoryRef.current.set(selectedPath, {
+          stack: [cloneImageData(snapshot)],
+          index: 0,
+        });
+      }
+
+      syncHistoryFlags();
+      syncLivePreview();
+      onResetTexture?.(selectedPath);
+    } finally {
+      setIsLoadingTexture(false);
+    }
+  }, [
+    blitAllSlotsToNetCanvas,
+    onResetTexture,
+    selectedPath,
+    syncHistoryFlags,
+    syncLivePreview,
+    updateDimensions,
+    viewMode,
+    zipInstance,
+  ]);
+
+  const undo = useCallback(async () => {
+    if (viewMode === "net") {
+      const nh = netHistoryRef.current.get(netKeyRef.current);
+      if (!nh || nh.index < 0) return;
+
+      const transaction = nh.stack[nh.index];
+      nh.index -= 1;
+
+      const updates: { path: string; blob: Blob }[] = [];
+      for (const change of transaction) {
+        const buf = netBuffersRef.current.get(change.path);
+        const bCtx = buf?.getContext("2d", { willReadFrequently: true });
+        if (!buf || !bCtx) continue;
+        bCtx.putImageData(change.before, 0, 0);
+        blitAllSlotsToNetCanvas(change.path);
+
+        const ph = perPathHistoryRef.current.get(change.path);
+        if (ph && ph.index > 0) {
+          ph.index -= 1;
+        }
+        updates.push({ path: change.path, blob: await canvasToPngBlob(buf) });
+      }
+
+      syncHistoryFlags();
+      syncLivePreview();
+      if (updates.length > 0) {
+        onCommitTextures(updates);
+      }
+      return;
+    }
+
+    const canvas = canvasRef.current;
+    if (!canvas || !selectedPath) return;
+    const ph = perPathHistoryRef.current.get(selectedPath);
+    if (!ph || ph.index <= 0) return;
+
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return;
+
+    ph.index -= 1;
+    const snapshot = ph.stack[ph.index];
+    if (canvas.width !== snapshot.width || canvas.height !== snapshot.height) {
+      canvas.width = snapshot.width;
+      canvas.height = snapshot.height;
+      updateDimensions(snapshot.width, snapshot.height);
+    }
+    ctx.putImageData(snapshot, 0, 0);
+    syncHistoryFlags();
+    syncLivePreview();
+
+    const blob = await canvasToPngBlob(canvas);
+    onCommitTextures([{ path: selectedPath, blob }]);
+  }, [
+    blitAllSlotsToNetCanvas,
+    onCommitTextures,
+    selectedPath,
+    syncHistoryFlags,
+    syncLivePreview,
+    updateDimensions,
+    viewMode,
+  ]);
+
+  const redo = useCallback(async () => {
+    if (viewMode === "net") {
+      const nh = netHistoryRef.current.get(netKeyRef.current);
+      if (!nh || nh.index >= nh.stack.length - 1) return;
+
+      nh.index += 1;
+      const transaction = nh.stack[nh.index];
+
+      const updates: { path: string; blob: Blob }[] = [];
+      for (const change of transaction) {
+        const buf = netBuffersRef.current.get(change.path);
+        const bCtx = buf?.getContext("2d", { willReadFrequently: true });
+        if (!buf || !bCtx) continue;
+        bCtx.putImageData(change.after, 0, 0);
+        blitAllSlotsToNetCanvas(change.path);
+
+        const ph = perPathHistoryRef.current.get(change.path);
+        if (ph && ph.index < ph.stack.length - 1) {
+          ph.index += 1;
+        }
+        updates.push({ path: change.path, blob: await canvasToPngBlob(buf) });
+      }
+
+      syncHistoryFlags();
+      syncLivePreview();
+      if (updates.length > 0) {
+        onCommitTextures(updates);
+      }
+      return;
+    }
+
+    const canvas = canvasRef.current;
+    if (!canvas || !selectedPath) return;
+    const ph = perPathHistoryRef.current.get(selectedPath);
+    if (!ph || ph.index >= ph.stack.length - 1) return;
+
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return;
+
+    ph.index += 1;
+    const snapshot = ph.stack[ph.index];
+    if (canvas.width !== snapshot.width || canvas.height !== snapshot.height) {
+      canvas.width = snapshot.width;
+      canvas.height = snapshot.height;
+      updateDimensions(snapshot.width, snapshot.height);
+    }
+    ctx.putImageData(snapshot, 0, 0);
+    syncHistoryFlags();
+    syncLivePreview();
+
+    const blob = await canvasToPngBlob(canvas);
+    onCommitTextures([{ path: selectedPath, blob }]);
+  }, [
+    blitAllSlotsToNetCanvas,
+    onCommitTextures,
+    selectedPath,
+    syncHistoryFlags,
+    syncLivePreview,
+    updateDimensions,
+    viewMode,
+  ]);
+
+  return {
+    canvasRef,
+    canvasSize,
+    netFaceSize,
+    netSlots,
+    isLoadingTexture,
+    canUndo,
+    canRedo,
+    livePreviewUrl,
+    undo,
+    redo,
+    applyTransform,
+    resetCurrentTexture,
+    handlePointerDown,
+    handlePointerMove,
+    handlePointerUp,
+    handlePointerLeave,
+  };
+}

@@ -1,0 +1,300 @@
+"use client";
+
+import { memo } from "react";
+import type JSZip from "jszip";
+import {
+  Eraser,
+  FlipHorizontal2,
+  FlipVertical2,
+  PaintBucket,
+  Pencil,
+  Pipette,
+  RotateCcw,
+  RotateCw,
+} from "lucide-react";
+import { LivePreviewPanel } from "@/components/editor/LivePreviewPanel";
+import { MINECRAFT_PALETTE } from "@/lib/pixel-utils";
+import type { CanvasTransformMode, EditorTool } from "@/types/editor";
+
+interface ToolPanelProps {
+  activeTool: EditorTool;
+  activeColor: string;
+  recentColors: string[];
+  livePreviewUrl: string | null;
+  selectedPath: string | null;
+  canvasSize: { width: number; height: number };
+  zipInstance: JSZip | null;
+  modifiedTextures: Map<string, Blob>;
+  isSelectedModified: boolean;
+  onSelectTool: (tool: EditorTool) => void;
+  onSelectColor: (hex: string) => void;
+  onTransformCanvas: (mode: CanvasTransformMode) => void;
+  onResetTexture: () => void;
+}
+
+const TOOLS: {
+  id: EditorTool;
+  label: string;
+  shortcut: string;
+  description: string;
+  icon: typeof Pencil;
+}[] = [
+  {
+    id: "pen",
+    label: "펜",
+    shortcut: "B",
+    description: "1픽셀 단위 칠하기",
+    icon: Pencil,
+  },
+  {
+    id: "eraser",
+    label: "지우개",
+    shortcut: "E",
+    description: "투명(Alpha 0)으로 지우기",
+    icon: Eraser,
+  },
+  {
+    id: "fill",
+    label: "채우기",
+    shortcut: "G",
+    description: "인접한 동일 색상 채우기",
+    icon: PaintBucket,
+  },
+  {
+    id: "picker",
+    label: "스포이드",
+    shortcut: "I",
+    description: "캔버스 색상 추출하기",
+    icon: Pipette,
+  },
+];
+
+export const ToolPanel = memo(function ToolPanel({
+  activeTool,
+  activeColor,
+  recentColors,
+  livePreviewUrl,
+  selectedPath,
+  canvasSize,
+  zipInstance,
+  modifiedTextures,
+  isSelectedModified,
+  onSelectTool,
+  onSelectColor,
+  onTransformCanvas,
+  onResetTexture,
+}: ToolPanelProps) {
+  return (
+    <aside
+      aria-label="실시간 미리보기 및 픽셀 에디팅 도구"
+      className="flex w-68 shrink-0 flex-col gap-3.5 overflow-y-auto border-l-2 border-[#333a45] bg-[#181b21] p-3.5"
+    >
+      {/* Live 3D Block & Tile Preview */}
+      <LivePreviewPanel
+        previewUrl={livePreviewUrl}
+        selectedPath={selectedPath}
+        canvasSize={canvasSize}
+        zipInstance={zipInstance}
+        modifiedTextures={modifiedTextures}
+      />
+
+      {/* Tools Section */}
+      <section aria-labelledby="tools-heading">
+        <h2
+          id="tools-heading"
+          className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-400"
+        >
+          에디터 도구
+        </h2>
+        <div className="grid grid-cols-2 gap-1.5">
+          {TOOLS.map((tool) => {
+            const Icon = tool.icon;
+            const isSelected = activeTool === tool.id;
+            return (
+              <button
+                key={tool.id}
+                type="button"
+                title={tool.description}
+                aria-pressed={isSelected}
+                onClick={() => onSelectTool(tool.id)}
+                className={`mc-button flex items-center justify-between px-2.5 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#22c55e] ${
+                  isSelected
+                    ? "border-[#22c55e] bg-[#22c55e]/15 text-emerald-200"
+                    : "bg-[#222730] text-slate-200 hover:bg-[#2c3340]"
+                }`}
+              >
+                <span className="flex items-center gap-1.5">
+                  <Icon
+                    className={`h-3.5 w-3.5 ${
+                      isSelected ? "text-emerald-400" : "text-slate-300"
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span className="text-xs font-semibold">{tool.label}</span>
+                </span>
+                <kbd className="border border-[#333a45] bg-[#0f1115] px-1 py-0.5 font-mono text-[10px] text-slate-300">
+                  {tool.shortcut}
+                </kbd>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Canvas Quick Transforms */}
+      <section aria-labelledby="transform-heading" className="border-t border-[#333a45] pt-3">
+        <div className="mb-2 flex items-center justify-between">
+          <h2
+            id="transform-heading"
+            className="text-[11px] font-bold uppercase tracking-wider text-slate-400"
+          >
+            텍스처 변형
+          </h2>
+          {isSelectedModified && (
+            <button
+              type="button"
+              onClick={onResetTexture}
+              className="flex items-center gap-1 text-[11px] text-amber-300 hover:text-amber-200"
+            >
+              <RotateCcw className="h-3 w-3" aria-hidden="true" />
+              <span>원본 복원</span>
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-3 gap-1.5">
+          <button
+            type="button"
+            disabled={!selectedPath}
+            onClick={() => onTransformCanvas("flip-h")}
+            title="좌우 반전"
+            className="mc-button flex items-center justify-center gap-1 bg-[#222730] py-1.5 text-[11px] text-slate-200 hover:bg-[#2c3340] disabled:opacity-40"
+          >
+            <FlipHorizontal2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>좌우</span>
+          </button>
+          <button
+            type="button"
+            disabled={!selectedPath}
+            onClick={() => onTransformCanvas("flip-v")}
+            title="상하 반전"
+            className="mc-button flex items-center justify-center gap-1 bg-[#222730] py-1.5 text-[11px] text-slate-200 hover:bg-[#2c3340] disabled:opacity-40"
+          >
+            <FlipVertical2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>상하</span>
+          </button>
+          <button
+            type="button"
+            disabled={!selectedPath}
+            onClick={() => onTransformCanvas("rotate-cw")}
+            title="90도 시계방향 회전"
+            className="mc-button flex items-center justify-center gap-1 bg-[#222730] py-1.5 text-[11px] text-slate-200 hover:bg-[#2c3340] disabled:opacity-40"
+          >
+            <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>90°</span>
+          </button>
+        </div>
+      </section>
+
+      {/* Active Color & Native Picker */}
+      <section aria-labelledby="color-heading" className="border-t border-[#333a45] pt-3">
+        <h2
+          id="color-heading"
+          className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-400"
+        >
+          선택된 색상
+        </h2>
+
+        <div className="mc-panel flex items-center gap-3 p-2">
+          <label
+            htmlFor="primary-color-picker"
+            className="relative h-9 w-9 shrink-0 cursor-pointer border-2 border-[#4b5563]"
+            title="색상 선택기 열기"
+          >
+            <span
+              className="block h-full w-full color-critical"
+              style={{ backgroundColor: activeColor }}
+            />
+            <input
+              id="primary-color-picker"
+              type="color"
+              value={activeColor}
+              onChange={(event) => onSelectColor(event.target.value)}
+              className="sr-only"
+            />
+          </label>
+
+          <div className="min-w-0 flex-1">
+            <label htmlFor="hex-color-input" className="block text-[10px] text-slate-400">
+              HEX 코드
+            </label>
+            <input
+              id="hex-color-input"
+              type="text"
+              value={activeColor.toUpperCase()}
+              onChange={(event) => {
+                const value = event.target.value;
+                if (/^#[0-9a-fA-F]{0,6}$/.test(value)) {
+                  onSelectColor(value);
+                }
+              }}
+              maxLength={7}
+              className="mt-0.5 w-full border border-[#333a45] bg-[#0f1115] px-2 py-1 font-mono text-xs text-slate-100 focus:border-[#22c55e] focus:outline-none"
+            />
+          </div>
+        </div>
+
+        {recentColors.length > 0 && (
+          <div className="mt-2">
+            <span className="mb-1 block text-[10px] text-slate-400">
+              최근 사용 색상
+            </span>
+            <div className="grid grid-cols-8 gap-1">
+              {recentColors.map((hex) => (
+                <button
+                  key={hex}
+                  type="button"
+                  aria-label={`최근 색상 ${hex}`}
+                  onClick={() => onSelectColor(hex)}
+                  className="h-5 border border-[#333a45] hover:border-white color-critical"
+                  style={{ backgroundColor: hex }}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Minecraft Palette Swatches */}
+      <section aria-labelledby="palette-heading" className="border-t border-[#333a45] pt-3">
+        <h2
+          id="palette-heading"
+          className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-400"
+        >
+          마인크래프트 기본 팔레트
+        </h2>
+
+        <div className="grid grid-cols-8 gap-1">
+          {MINECRAFT_PALETTE.map((hex) => {
+            const isSelected = activeColor.toLowerCase() === hex.toLowerCase();
+            return (
+              <button
+                key={hex}
+                type="button"
+                aria-label={`색상 ${hex} 선택`}
+                aria-pressed={isSelected}
+                onClick={() => onSelectColor(hex)}
+                className={`h-6 border-2 transition-transform focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#22c55e] color-critical ${
+                  isSelected
+                    ? "border-white scale-105"
+                    : "border-[#333a45] hover:border-slate-300"
+                }`}
+                style={{ backgroundColor: hex }}
+              />
+            );
+          })}
+        </div>
+      </section>
+    </aside>
+  );
+});

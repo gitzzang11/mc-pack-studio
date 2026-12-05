@@ -1,26 +1,119 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: dark;
+
+  /* Minecraft-inspired dark obsidian & stone surface tokens */
+  --bg-obsidian: #0f1115;
+  --bg-panel: #181b21;
+  --bg-elevated: #222730;
+  --bg-slot: #13161b;
+  --border-stone: #333a45;
+  --border-highlight: #4b5563;
+
+  /* Text tokens (>= 4.5:1 against panel/obsidian) */
+  --text-primary: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+
+  /* Minecraft emerald & diamond accents */
+  --accent-emerald: #22c55e;
+  --accent-emerald-strong: #16a34a;
+  --accent-gold: #facc15;
+  --accent-redstone: #ef4444;
+
+  /* Scrollbar tokens (>= 3:1 thumb-to-track contrast) */
+  --scrollbar-track: #14171c;
+  --scrollbar-thumb: #5b6472;
+
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  accent-color: var(--accent-emerald);
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
+  --color-background: var(--bg-obsidian);
+  --color-foreground: var(--text-primary);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+/* Legacy fallback for browsers without scrollbar-color */
+@supports not (scrollbar-color: auto) {
+  * {
+    scrollbar-width: auto;
+  }
+  *::-webkit-scrollbar {
+    width: 12px;
+    height: 12px;
+  }
+  *::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+  *::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border: 2px solid var(--scrollbar-track);
   }
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background-color: var(--bg-obsidian);
+  color: var(--text-primary);
+  font-family: var(--font-geist-sans), system-ui, -apple-system, sans-serif;
+}
+
+/* Crisp pixel rendering without anti-aliasing blur */
+.pixelated-canvas {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* Transparency checkerboard behind PNG textures */
+.alpha-checkerboard {
+  background-color: #1f242d;
+  background-image:
+    linear-gradient(45deg, #2a303c 25%, transparent 25%),
+    linear-gradient(-45deg, #2a303c 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #2a303c 75%),
+    linear-gradient(-45deg, transparent 75%, #2a303c 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+/* Minecraft-inspired crisp beveled slot frame */
+.mc-panel {
+  background-color: var(--bg-panel);
+  border: 2px solid var(--border-stone);
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.06),
+    inset -1px -1px 0 rgba(0, 0, 0, 0.45);
+}
+
+.mc-button {
+  border: 2px solid var(--border-stone);
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.1),
+    inset -2px -2px 0 rgba(0, 0, 0, 0.45);
+}
+
+.mc-button:active:not(:disabled) {
+  box-shadow:
+    inset 2px 2px 0 rgba(0, 0, 0, 0.5),
+    inset -1px -1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* Preserve exact color fidelity on swatches and pixel canvas */
+.color-critical {
+  forced-color-adjust: none;
+}
+
+/* Modal dialog scroll containment and backdrop */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background-color: rgba(5, 7, 10, 0.72);
+  backdrop-filter: blur(2px);
+  overflow: hidden;
+  overscroll-behavior: contain;
 }

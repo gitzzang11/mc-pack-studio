@@ -1,0 +1,61 @@
+export type EditorTool = "pen" | "eraser" | "fill" | "picker";
+
+export type PackFilter = "all" | "block" | "item" | "other" | "modified";
+
+export type SidebarBrowseMode = "category" | "tree";
+
+export type CanvasTransformMode = "flip-h" | "flip-v" | "rotate-cw";
+
+export type CanvasViewMode = "single" | "net";
+
+export type BlockFaceKey =
+  | "top"
+  | "left"
+  | "front"
+  | "right"
+  | "back"
+  | "bottom";
+
+export interface NetFaceSlot {
+  key: BlockFaceKey;
+  label: string;
+  col: number;
+  row: number;
+  path: string;
+}
+
+export interface FileTreeNode {
+  /** ZIP 내부의 전체 상대 경로 (예: assets/minecraft/textures/block/stone.png) */
+  path: string;
+  /** 파일 또는 폴더 이름 */
+  name: string;
+  /** 폴더 여부 */
+  isDirectory: boolean;
+  /** PNG 텍스처 파일 여부 */
+  isTexture: boolean;
+  /** 하위 노드 (폴더인 경우) */
+  children: FileTreeNode[];
+}
+
+export interface TextureAsset {
+  path: string;
+  name: string;
+  width: number;
+  height: number;
+  /** 원본 또는 수정된 PNG 데이터 (Step 3/4에서 Blob/ImageData로 연결) */
+  blob: Blob;
+  isModified: boolean;
+}
+
+export interface ResourcePackMeta {
+  fileName: string;
+  totalFiles: number;
+  textureCount: number;
+  packFormat?: number;
+  description?: string;
+}
+
+export interface CursorPosition {
+  x: number;
+  y: number;
+}

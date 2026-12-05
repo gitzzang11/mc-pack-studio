@@ -1,0 +1,483 @@
+"use client";
+
+import { useEffect, useRef } from "react";
+import type JSZip from "jszip";
+import { resolveBlockModelGeometry } from "@/lib/block-model-resolver";
+
+export type VoxelPreviewKind = "block" | "item";
+
+interface Voxel3DPreviewProps {
+  kind: VoxelPreviewKind;
+  selectedPath: string;
+  livePreviewUrl: string;
+  zipInstance: JSZip | null;
+  modifiedTextures: Map<string, Blob>;
+  rotation: { x: number; y: number };
+  onModelResolved?: (modelName: string) => void;
+}
+
+const BLOCK_VERT_SHADER = `
+  attribute vec3 aPosition;
+  attribute vec2 aTexCoord;
+  uniform mat4 uMatrix;
+  varying vec2 vTexCoord;
+  void main() {
+    gl_Position = uMatrix * vec4(aPosition, 1.0);
+    vTexCoord = aTexCoord;
+  }
+`;
+
+const BLOCK_FRAG_SHADER = `
+  precision mediump float;
+  uniform sampler2D uSampler;
+  uniform float uShade;
+  varying vec2 vTexCoord;
+  void main() {
+    vec4 tex = texture2D(uSampler, vTexCoord);
+    if (tex.a < 0.1) discard;
+    gl_FragColor = vec4(tex.rgb * uShade, tex.a);
+  }
+`;
+
+const ITEM_VERT_SHADER = `
+  attribute vec3 aPosition;
+  attribute vec4 aColor;
+  uniform mat4 uMatrix;
+  varying vec4 vColor;
+  void main() {
+    gl_Position = uMatrix * vec4(aPosition, 1.0);
+    vColor = aColor;
+  }
+`;
+
+const ITEM_FRAG_SHADER = `
+  precision mediump float;
+  varying vec4 vColor;
+  void main() {
+    gl_FragColor = vColor;
+  }
+`;
+
+function compileProgram(
+  gl: WebGLRenderingContext,
+  vsSource: string,
+  fsSource: string
+): WebGLProgram {
+  const compile = (type: number, source: string) => {
+    const shader = gl.createShader(type);
+    if (!shader) throw new Error("WebGL 셰이더 생성 실패");
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      const info = gl.getShaderInfoLog(shader);
+      gl.deleteShader(shader);
+      throw new Error(`WebGL 셰이더 컴파일 오류: ${info}`);
+    }
+    return shader;
+  };
+
+  const vs = compile(gl.VERTEX_SHADER, vsSource);
+  const fs = compile(gl.FRAGMENT_SHADER, fsSource);
+  const program = gl.createProgram();
+  if (!program) throw new Error("WebGL 프로그램 생성 실패");
+
+  gl.attachShader(program, vs);
+  gl.attachShader(program, fs);
+  gl.linkProgram(program);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    const info = gl.getProgramInfoLog(program);
+    gl.deleteProgram(program);
+    throw new Error(`WebGL 링크 오류: ${info}`);
+  }
+
+  return program;
+}
+
+function multiplyMat4(a: Float32Array, b: Float32Array): Float32Array {
+  const out = new Float32Array(16);
+  for (let col = 0; col < 4; col++) {
+    for (let row = 0; row < 4; row++) {
+      out[col * 4 + row] =
+        a[0 * 4 + row] * b[col * 4 + 0] +
+        a[1 * 4 + row] * b[col * 4 + 1] +
+        a[2 * 4 + row] * b[col * 4 + 2] +
+        a[3 * 4 + row] * b[col * 4 + 3];
+    }
+  }
+  return out;
+}
+
+function createMvpMatrix(
+  rotXDeg: number,
+  rotYDeg: number,
+  distance: number
+): Float32Array {
+  const aspect = 1;
+  const fov = (36 * Math.PI) / 180;
+  const near = 0.1;
+  const far = 20;
+  const f = 1 / Math.tan(fov / 2);
+
+  const proj = new Float32Array([
+    f / aspect, 0, 0, 0,
+    0, f, 0, 0,
+    0, 0, (far + near) / (near - far), -1,
+    0, 0, (2 * far * near) / (near - far), 0,
+  ]);
+
+  const trans = new Float32Array([
+    1, 0, 0, 0,
+    0, 1, 0, 0,
+    0, 0, 1, 0,
+    0, 0, -distance, 1,
+  ]);
+
+  const rx = (rotXDeg * Math.PI) / 180;
+  const cx = Math.cos(rx);
+  const sx = Math.sin(rx);
+  const rotX = new Float32Array([
+    1, 0, 0, 0,
+    0, cx, sx, 0,
+    0, -sx, cx, 0,
+    0, 0, 0, 1,
+  ]);
+
+  const ry = (rotYDeg * Math.PI) / 180;
+  const cy = Math.cos(ry);
+  const sy = Math.sin(ry);
+  const rotY = new Float32Array([
+    cy, 0, -sy, 0,
+    0, 1, 0, 0,
+    sy, 0, cy, 0,
+    0, 0, 0, 1,
+  ]);
+
+  return multiplyMat4(proj, multiplyMat4(trans, multiplyMat4(rotX, rotY)));
+}
+
+function uploadNearestTexture(
+  gl: WebGLRenderingContext,
+  img: HTMLImageElement
+): WebGLTexture {
+  const tex = gl.createTexture();
+  if (!tex) throw new Error("WebGL 텍스처 생성 실패");
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+  return tex;
+}
+
+/**
+ * 마인크래프트 인게임 ItemModelGenerator 방식으로 2D 픽셀을 1픽셀 두께의 3D 복셀 메시로 압출합니다.
+ */
+function buildExtrudedItemMesh(img: HTMLImageElement): {
+  vertices: Float32Array;
+  vertexCount: number;
+} {
+  const width = img.naturalWidth || img.width || 16;
+  const fullHeight = img.naturalHeight || img.height || 16;
+  const height = fullHeight > width ? width : fullHeight;
+
+  const offscreen = document.createElement("canvas");
+  offscreen.width = width;
+  offscreen.height = height;
+  const ctx = offscreen.getContext("2d");
+  if (!ctx) return { vertices: new Float32Array(0), vertexCount: 0 };
+
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(img, 0, 0, width, height, 0, 0, width, height);
+  const pixels = ctx.getImageData(0, 0, width, height).data;
+
+  const maxDim = Math.max(width, height);
+  const step = 1 / maxDim;
+  const halfDepth = step * 0.55;
+  const ox = (width * step) / 2;
+  const oy = (height * step) / 2;
+
+  const isOpaque = (px: number, py: number) => {
+    if (px < 0 || py < 0 || px >= width || py >= height) return false;
+    return pixels[(py * width + px) * 4 + 3] > 20;
+  };
+
+  const verts: number[] = [];
+  const pushQuad = (
+    p0: [number, number, number],
+    p1: [number, number, number],
+    p2: [number, number, number],
+    p3: [number, number, number],
+    r: number,
+    g: number,
+    b: number,
+    a: number,
+    shade: number
+  ) => {
+    const cr = r * shade;
+    const cg = g * shade;
+    const cb = b * shade;
+    verts.push(
+      p0[0], p0[1], p0[2], cr, cg, cb, a,
+      p1[0], p1[1], p1[2], cr, cg, cb, a,
+      p2[0], p2[1], p2[2], cr, cg, cb, a,
+      p0[0], p0[1], p0[2], cr, cg, cb, a,
+      p2[0], p2[1], p2[2], cr, cg, cb, a,
+      p3[0], p3[1], p3[2], cr, cg, cb, a
+    );
+  };
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = (y * width + x) * 4;
+      const alphaByte = pixels[idx + 3];
+      if (alphaByte <= 20) continue;
+
+      const r = pixels[idx] / 255;
+      const g = pixels[idx + 1] / 255;
+      const b = pixels[idx + 2] / 255;
+      const a = alphaByte / 255;
+
+      const x0 = x * step - ox;
+      const x1 = (x + 1) * step - ox;
+      const y1 = oy - y * step;
+      const y0 = oy - (y + 1) * step;
+      const zF = halfDepth;
+      const zB = -halfDepth;
+
+      pushQuad([x0, y1, zF], [x0, y0, zF], [x1, y0, zF], [x1, y1, zF], r, g, b, a, 1.0);
+      pushQuad([x1, y1, zB], [x1, y0, zB], [x0, y0, zB], [x0, y1, zB], r, g, b, a, 0.85);
+
+      if (!isOpaque(x, y - 1)) {
+        pushQuad([x0, y1, zB], [x0, y1, zF], [x1, y1, zF], [x1, y1, zB], r, g, b, a, 0.94);
+      }
+      if (!isOpaque(x, y + 1)) {
+        pushQuad([x0, y0, zF], [x0, y0, zB], [x1, y0, zB], [x1, y0, zF], r, g, b, a, 0.62);
+      }
+      if (!isOpaque(x - 1, y)) {
+        pushQuad([x0, y1, zB], [x0, y0, zB], [x0, y0, zF], [x0, y1, zF], r, g, b, a, 0.76);
+      }
+      if (!isOpaque(x + 1, y)) {
+        pushQuad([x1, y1, zF], [x1, y0, zF], [x1, y0, zB], [x1, y1, zB], r, g, b, a, 0.78);
+      }
+    }
+  }
+
+  return {
+    vertices: new Float32Array(verts),
+    vertexCount: verts.length / 7,
+  };
+}
+
+export function Voxel3DPreview({
+  kind,
+  selectedPath,
+  livePreviewUrl,
+  zipInstance,
+  modifiedTextures,
+  rotation,
+  onModelResolved,
+}: Voxel3DPreviewProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rotationRef = useRef(rotation);
+  const renderSceneRef = useRef<(() => void) | null>(null);
+  const onModelResolvedRef = useRef(onModelResolved);
+
+  useEffect(() => {
+    onModelResolvedRef.current = onModelResolved;
+  }, [onModelResolved]);
+
+  useEffect(() => {
+    rotationRef.current = rotation;
+    renderSceneRef.current?.();
+  }, [rotation]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const gl = canvas.getContext("webgl", {
+      alpha: true,
+      antialias: false,
+      premultipliedAlpha: false,
+    });
+    if (!gl) return;
+
+    let cancelled = false;
+    const texturesToDispose: WebGLTexture[] = [];
+    const buffersToDispose: WebGLBuffer[] = [];
+    let programToDispose: WebGLProgram | null = null;
+
+    const setupAndRender = async () => {
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.enable(gl.DEPTH_TEST);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.clearColor(0, 0, 0, 0);
+
+      if (kind === "item") {
+        onModelResolvedRef.current?.("extruded_item");
+        const img = new Image();
+        await new Promise<void>((resolve, reject) => {
+          img.onload = () => resolve();
+          img.onerror = () => reject(new Error("아이템 이미지 로드 실패"));
+          img.src = livePreviewUrl;
+        });
+        if (cancelled) return;
+
+        const mesh = buildExtrudedItemMesh(img);
+        const program = compileProgram(gl, ITEM_VERT_SHADER, ITEM_FRAG_SHADER);
+        programToDispose = program;
+
+        const buffer = gl.createBuffer();
+        if (!buffer) return;
+        buffersToDispose.push(buffer);
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+        gl.bufferData(gl.ARRAY_BUFFER, mesh.vertices, gl.STATIC_DRAW);
+
+        const posLoc = gl.getAttribLocation(program, "aPosition");
+        const colorLoc = gl.getAttribLocation(program, "aColor");
+        const matrixLoc = gl.getUniformLocation(program, "uMatrix");
+
+        const draw = () => {
+          gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+          if (mesh.vertexCount === 0) return;
+          gl.disable(gl.CULL_FACE);
+          gl.useProgram(program);
+          gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+
+          const stride = 7 * 4;
+          gl.enableVertexAttribArray(posLoc);
+          gl.vertexAttribPointer(posLoc, 3, gl.FLOAT, false, stride, 0);
+          gl.enableVertexAttribArray(colorLoc);
+          gl.vertexAttribPointer(colorLoc, 4, gl.FLOAT, false, stride, 3 * 4);
+
+          const mvp = createMvpMatrix(
+            rotationRef.current.x,
+            rotationRef.current.y,
+            2.35
+          );
+          gl.uniformMatrix4fv(matrixLoc, false, mvp);
+          gl.drawArrays(gl.TRIANGLES, 0, mesh.vertexCount);
+        };
+
+        renderSceneRef.current = draw;
+        draw();
+        return;
+      }
+
+      // True Minecraft Block Model JSON Geometry Mode
+      const resolved = await resolveBlockModelGeometry(
+        selectedPath,
+        livePreviewUrl,
+        zipInstance,
+        modifiedTextures
+      );
+      if (cancelled) return;
+
+      onModelResolvedRef.current?.(resolved.modelName);
+
+      const program = compileProgram(gl, BLOCK_VERT_SHADER, BLOCK_FRAG_SHADER);
+      programToDispose = program;
+
+      const glTextures = new Map<string, WebGLTexture>();
+      for (const [path, img] of resolved.textures.entries()) {
+        const tex = uploadNearestTexture(gl, img);
+        texturesToDispose.push(tex);
+        glTextures.set(path, tex);
+      }
+
+      const fallbackTex = Array.from(glTextures.values())[0];
+      if (!fallbackTex) return;
+
+      const preparedQuads = resolved.quads.map((quad) => {
+        const [p0, p1, p2, p3] = quad.corners;
+        const [uv0, uv1, uv2, uv3] = quad.uvs;
+        const data = new Float32Array([
+          ...p0, ...uv0,
+          ...p1, ...uv1,
+          ...p2, ...uv2,
+          ...p0, ...uv0,
+          ...p2, ...uv2,
+          ...p3, ...uv3,
+        ]);
+        const buf = gl.createBuffer();
+        if (!buf) throw new Error("WebGL 버퍼 생성 실패");
+        buffersToDispose.push(buf);
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+        gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+
+        return {
+          buf,
+          tex: glTextures.get(quad.texturePath) ?? fallbackTex,
+          shade: quad.shade,
+        };
+      });
+
+      const posLoc = gl.getAttribLocation(program, "aPosition");
+      const uvLoc = gl.getAttribLocation(program, "aTexCoord");
+      const matrixLoc = gl.getUniformLocation(program, "uMatrix");
+      const shadeLoc = gl.getUniformLocation(program, "uShade");
+      const samplerLoc = gl.getUniformLocation(program, "uSampler");
+
+      const draw = () => {
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.disable(gl.CULL_FACE);
+        gl.useProgram(program);
+
+        const mvp = createMvpMatrix(
+          rotationRef.current.x,
+          rotationRef.current.y,
+          2.65
+        );
+        gl.uniformMatrix4fv(matrixLoc, false, mvp);
+        gl.uniform1i(samplerLoc, 0);
+
+        const stride = 5 * 4;
+        for (const quad of preparedQuads) {
+          gl.bindBuffer(gl.ARRAY_BUFFER, quad.buf);
+          gl.enableVertexAttribArray(posLoc);
+          gl.vertexAttribPointer(posLoc, 3, gl.FLOAT, false, stride, 0);
+          gl.enableVertexAttribArray(uvLoc);
+          gl.vertexAttribPointer(uvLoc, 2, gl.FLOAT, false, stride, 3 * 4);
+
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, quad.tex);
+          gl.uniform1f(shadeLoc, quad.shade);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+        }
+      };
+
+      renderSceneRef.current = draw;
+      draw();
+    };
+
+    void setupAndRender();
+
+    return () => {
+      cancelled = true;
+      renderSceneRef.current = null;
+      for (const tex of texturesToDispose) gl.deleteTexture(tex);
+      for (const buf of buffersToDispose) gl.deleteBuffer(buf);
+      if (programToDispose) gl.deleteProgram(programToDispose);
+    };
+  }, [kind, livePreviewUrl, modifiedTextures, selectedPath, zipInstance]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      width={220}
+      height={220}
+      aria-label={
+        kind === "item"
+          ? "인게임 3D 아이템 미리보기"
+          : "인게임 3D 블록 모델 미리보기"
+      }
+      className="h-28 w-28 pointer-events-none pixelated-canvas color-critical"
+    />
+  );
+}
