@@ -983,8 +983,8 @@ export function usePixelEditor({
   ]);
 
   const importImageToCanvas = useCallback(
-    async (file: File, mode: ImageImportMode = "pixelated") => {
-      if (!selectedPath || isLoadingTexture) return;
+    async (file: File, mode: ImageImportMode = "pixelated"): Promise<boolean> => {
+      if (!selectedPath || isLoadingTexture) return false;
 
       const isHd = mode === "hd";
       const objectUrl = URL.createObjectURL(file);
@@ -1005,7 +1005,7 @@ export function usePixelEditor({
           const buf = netBuffersRef.current.get(selectedPath);
           const mainCanvas = canvasRef.current;
           const bCtx = buf?.getContext("2d", { willReadFrequently: true });
-          if (!buf || !bCtx || !mainCanvas) return;
+          if (!buf || !bCtx || !mainCanvas) return false;
 
           captureNetBeforeSnapshots();
 
@@ -1055,12 +1055,12 @@ export function usePixelEditor({
               ? `원본 이미지(${targetW}×${targetH})가 그대로 적용되었습니다.`
               : "사진이 픽셀화되어 적용되었습니다."
           );
-          return;
+          return true;
         }
 
         const canvas = canvasRef.current;
         const ctx = canvas?.getContext("2d", { willReadFrequently: true });
-        if (!canvas || !ctx) return;
+        if (!canvas || !ctx) return false;
 
         const MAX_ORIGINAL_EDGE = 2048;
         const curW = canvas.width || 16;
@@ -1097,12 +1097,14 @@ export function usePixelEditor({
             ? `원본 이미지(${targetW}×${targetH})가 그대로 적용되었습니다.`
             : "사진이 픽셀화되어 적용되었습니다."
         );
+        return true;
       } catch (error) {
         const message =
           error instanceof Error
             ? error.message
             : "사진을 캔버스에 불러오는 중 오류가 발생했습니다.";
         onError?.(message);
+        return false;
       } finally {
         URL.revokeObjectURL(objectUrl);
       }

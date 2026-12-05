@@ -11,6 +11,12 @@ import { StatusBar } from "@/components/editor/StatusBar";
 import { ToolPanel } from "@/components/editor/ToolPanel";
 import { usePixelEditor, type HoveredFaceInfo } from "@/hooks/usePixelEditor";
 import { fetchRealVanillaResourcePack } from "@/lib/default-pack";
+import { loadImageFromBlob } from "@/lib/pixel-utils";
+import {
+  buildOriginalSheetContourDataUrl,
+  getSheetUvGuideRegions,
+  type SheetUvGuideRegion,
+} from "@/lib/sheet-guide";
 import {
   buildTextureCatalogItem,
   type TextureCatalogItem,
@@ -95,6 +101,12 @@ export function ResourcePackEditor() {
   const [preferredBlockView, setPreferredBlockView] =
     useState<CanvasViewMode>("net");
   const [showGrid, setShowGrid] = useState(true);
+  const [showSheetGuide, setShowSheetGuide] = useState(false);
+  const [sheetGuideState, setSheetGuideState] = useState<{
+    path: string;
+    contourUrl: string | null;
+    uvRegions: SheetUvGuideRegion[];
+  } | null>(null);
   const [cursorPos, setCursorPos] = useState<CursorPosition | null>(null);
   const [hoveredFace, setHoveredFace] = useState<HoveredFaceInfo | null>(null);
   const [statusSize, setStatusSize] = useState({ width: 16, height: 16 });
@@ -605,6 +617,53 @@ export function ResourcePackEditor() {
     setShowGrid((prev) => !prev);
   }, []);
 
+  const handleToggleSheetGuide = useCallback(() => {
+    setShowSheetGuide((prev) => !prev);
+  }, []);
+
+  useEffect(() => {
+    if (!zipInstance || !selectedPath) return;
+
+    let cancelled = false;
+    const entry = zipInstance.file(selectedPath);
+    if (!entry) return;
+
+    void (async () => {
+      try {
+        const blob = await entry.async("blob");
+        if (cancelled) return;
+        const origImg = await loadImageFromBlob(blob);
+        if (cancelled) return;
+        const contourUrl = buildOriginalSheetContourDataUrl(origImg);
+        const uvRegions = getSheetUvGuideRegions(
+          selectedPath,
+          origImg.naturalWidth,
+          origImg.naturalHeight
+        );
+        if (!cancelled) {
+          setSheetGuideState({
+            path: selectedPath,
+            contourUrl,
+            uvRegions,
+          });
+        }
+      } catch {
+        if (!cancelled) {
+          setSheetGuideState(null);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPath, zipInstance]);
+
+  const activeSheetGuide =
+    sheetGuideState && sheetGuideState.path === selectedPath
+      ? sheetGuideState
+      : null;
+
   const handleTransformCanvas = useCallback(
     (mode: CanvasTransformMode) => {
       void applyTransform(mode);
@@ -696,12 +755,15 @@ export function ResourcePackEditor() {
           activeTool={activeTool}
           zoom={activeZoom}
           showGrid={showGrid}
+          showSheetGuide={showSheetGuide}
+          sheetGuide={activeSheetGuide}
           isLoadingTexture={isLoadingTexture}
           canvasSize={canvasSize}
           freeTransform={freeTransform}
           onViewModeChange={setPreferredBlockView}
           onZoomChange={handleZoomChange}
           onToggleGrid={handleToggleGrid}
+          onToggleSheetGuide={handleToggleSheetGuide}
           onFreeTransformChange={updateFreeTransform}
           onApplyFreeTransform={() => {
             void applyFreeTransform();
@@ -738,7 +800,11 @@ export function ResourcePackEditor() {
             void resizeCurrentTexture(targetWidth);
           }}
           onImportImage={(file, mode) => {
-            void importImageToCanvas(file, mode);
+            void importImageToCanvas(file, mode).then((applied) => {
+              if (applied) {
+                setShowSheetGuide(true);
+              }
+            });
           }}
           onOpenImageAdjust={() => {
             cancelFreeTransform();

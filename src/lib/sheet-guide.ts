@@ -1,0 +1,270 @@
+export interface SheetUvGuideRegion {
+  /** Normalized 0..1 coordinates on the sheet */
+  u: number;
+  v: number;
+  w: number;
+  h: number;
+  label: string;
+  color: string;
+}
+
+interface RawBoxSpec {
+  uv: [number, number];
+  size: [number, number, number];
+  label: string;
+  color: string;
+}
+
+function mapBoxesToNormalized(
+  boxes: RawBoxSpec[],
+  texW: number,
+  texH: number
+): SheetUvGuideRegion[] {
+  return boxes.map((box) => {
+    const [dx, dy, dz] = box.size;
+    const [u, v] = box.uv;
+    return {
+      u: u / texW,
+      v: v / texH,
+      w: (2 * dz + 2 * dx) / texW,
+      h: (dz + dy) / texH,
+      label: box.label,
+      color: box.color,
+    };
+  });
+}
+
+/**
+ * 마인크래프트 엔티티/방어구 시트 경로에 맞는 UV 부위 가이드 박스 반환
+ */
+export function getSheetUvGuideRegions(
+  selectedPath: string | null,
+  rawWidth: number,
+  rawHeight: number
+): SheetUvGuideRegion[] {
+  if (!selectedPath) return [];
+  const lower = selectedPath.toLowerCase();
+  const isHalfHeight = rawHeight > 0 && rawWidth > 0 && rawHeight <= rawWidth / 2;
+
+  // 방어구 레이어 1 (투구/흉갑/부츠) & 레이어 2 (레깅스)
+  if (/layer_1\.png$|\/humanoid\//.test(lower)) {
+    return mapBoxesToNormalized(
+      [
+        { uv: [0, 0], size: [8, 8, 8], label: "투구", color: "#38bdf8" },
+        { uv: [32, 0], size: [8, 8, 8], label: "투구 장식", color: "#a78bfa" },
+        { uv: [16, 16], size: [8, 12, 4], label: "흉갑 몸통", color: "#22c55e" },
+        { uv: [40, 16], size: [4, 12, 4], label: "흉갑 팔", color: "#facc15" },
+        { uv: [0, 16], size: [4, 12, 4], label: "부츠", color: "#fb923c" },
+      ],
+      64,
+      isHalfHeight ? 32 : 64
+    );
+  }
+
+  if (/layer_2\.png$|\/humanoid_leggings\//.test(lower)) {
+    return mapBoxesToNormalized(
+      [
+        { uv: [16, 16], size: [8, 12, 4], label: "레깅스 골반", color: "#22c55e" },
+        { uv: [0, 16], size: [4, 12, 4], label: "레깅스 다리", color: "#38bdf8" },
+      ],
+      64,
+      isHalfHeight ? 32 : 64
+    );
+  }
+
+  if (/\/(player|zombie|skeleton|piglin|armorstand)\//.test(lower)) {
+    const texH = isHalfHeight ? 32 : 64;
+    const base: RawBoxSpec[] = [
+      { uv: [0, 0], size: [8, 8, 8], label: "머리", color: "#38bdf8" },
+      { uv: [32, 0], size: [8, 8, 8], label: "모자", color: "#a78bfa" },
+      { uv: [16, 16], size: [8, 12, 4], label: "몸통", color: "#22c55e" },
+      { uv: [40, 16], size: [4, 12, 4], label: "오른팔", color: "#facc15" },
+      { uv: [0, 16], size: [4, 12, 4], label: "오른다리", color: "#fb923c" },
+    ];
+    if (!isHalfHeight) {
+      base.push(
+        { uv: [32, 48], size: [4, 12, 4], label: "왼팔", color: "#facc15" },
+        { uv: [16, 48], size: [4, 12, 4], label: "왼다리", color: "#fb923c" }
+      );
+    }
+    return mapBoxesToNormalized(base, 64, texH);
+  }
+
+  if (/\/creeper\/creeper(_armor)?\.png$/.test(lower)) {
+    return mapBoxesToNormalized(
+      [
+        { uv: [0, 0], size: [8, 8, 8], label: "머리", color: "#38bdf8" },
+        { uv: [16, 16], size: [8, 12, 4], label: "몸통", color: "#22c55e" },
+        { uv: [0, 16], size: [4, 6, 4], label: "다리", color: "#fb923c" },
+      ],
+      64,
+      isHalfHeight ? 32 : 64
+    );
+  }
+
+  if (/\/enderman\/enderman/.test(lower)) {
+    return mapBoxesToNormalized(
+      [
+        { uv: [0, 0], size: [8, 8, 8], label: "머리", color: "#38bdf8" },
+        { uv: [32, 16], size: [8, 12, 4], label: "몸통", color: "#22c55e" },
+        { uv: [56, 0], size: [2, 30, 2], label: "팔·다리", color: "#facc15" },
+      ],
+      64,
+      isHalfHeight ? 32 : 64
+    );
+  }
+
+  if (/\/pig\/pig/.test(lower)) {
+    return mapBoxesToNormalized(
+      [
+        { uv: [0, 0], size: [8, 8, 8], label: "머리", color: "#38bdf8" },
+        { uv: [28, 8], size: [10, 16, 8], label: "몸통", color: "#22c55e" },
+        { uv: [0, 16], size: [4, 6, 4], label: "다리", color: "#fb923c" },
+      ],
+      64,
+      isHalfHeight ? 32 : 64
+    );
+  }
+
+  if (/\/cow\//.test(lower)) {
+    return mapBoxesToNormalized(
+      [
+        { uv: [0, 0], size: [8, 8, 6], label: "머리", color: "#38bdf8" },
+        { uv: [18, 4], size: [12, 18, 10], label: "몸통", color: "#22c55e" },
+        { uv: [0, 16], size: [4, 12, 4], label: "다리", color: "#fb923c" },
+      ],
+      64,
+      isHalfHeight ? 32 : 64
+    );
+  }
+
+  if (/\/sheep\//.test(lower)) {
+    return mapBoxesToNormalized(
+      [
+        { uv: [0, 0], size: [6, 6, 8], label: "머리", color: "#38bdf8" },
+        { uv: [28, 8], size: [8, 16, 6], label: "몸통", color: "#22c55e" },
+        { uv: [0, 16], size: [4, 12, 4], label: "다리", color: "#fb923c" },
+      ],
+      64,
+      isHalfHeight ? 32 : 64
+    );
+  }
+
+  if (/\/chicken\.png$/.test(lower)) {
+    return mapBoxesToNormalized(
+      [
+        { uv: [0, 0], size: [4, 6, 3], label: "머리", color: "#38bdf8" },
+        { uv: [0, 9], size: [6, 8, 6], label: "몸통", color: "#22c55e" },
+        { uv: [24, 13], size: [1, 4, 6], label: "날개", color: "#facc15" },
+        { uv: [26, 0], size: [3, 5, 3], label: "다리", color: "#fb923c" },
+      ],
+      64,
+      isHalfHeight ? 32 : 64
+    );
+  }
+
+  if (/\/iron_golem\//.test(lower)) {
+    return mapBoxesToNormalized(
+      [
+        { uv: [0, 0], size: [8, 10, 8], label: "머리", color: "#38bdf8" },
+        { uv: [0, 40], size: [18, 12, 11], label: "상체", color: "#22c55e" },
+        { uv: [0, 70], size: [9, 5, 6], label: "허리", color: "#a78bfa" },
+        { uv: [60, 21], size: [4, 30, 6], label: "왼팔", color: "#facc15" },
+        { uv: [60, 58], size: [4, 30, 6], label: "오른팔", color: "#facc15" },
+        { uv: [37, 0], size: [6, 16, 5], label: "왼다리", color: "#fb923c" },
+        { uv: [60, 0], size: [6, 16, 5], label: "오른다리", color: "#fb923c" },
+      ],
+      128,
+      128
+    );
+  }
+
+  if (/\/(villager|zombie_villager|wandering_trader|witch|illager)/.test(lower)) {
+    return mapBoxesToNormalized(
+      [
+        { uv: [0, 0], size: [8, 10, 8], label: "머리", color: "#38bdf8" },
+        { uv: [0, 38], size: [8, 18, 6], label: "몸통", color: "#22c55e" },
+        { uv: [44, 22], size: [4, 8, 4], label: "팔", color: "#facc15" },
+        { uv: [0, 22], size: [4, 12, 4], label: "다리", color: "#fb923c" },
+      ],
+      64,
+      64
+    );
+  }
+
+  return [];
+}
+
+/**
+ * 원본 시트의 형태(실루엣 외곽선 + 반투명 원본 투영 + 미사용 투명 영역 구분)를 가이드 PNG로 생성
+ */
+export function buildOriginalSheetContourDataUrl(
+  origImg: HTMLImageElement
+): string | null {
+  const rawW = origImg.naturalWidth || 16;
+  const rawH = origImg.naturalHeight || 16;
+  if (rawW <= 0 || rawH <= 0) return null;
+
+  // 픽셀 경계 탐지 성능을 위해 최대 256px로 샘플링(원본 16~256px는 1:1 유지)
+  const scale = Math.max(rawW, rawH) > 256 ? 256 / Math.max(rawW, rawH) : 1;
+  const w = Math.max(1, Math.round(rawW * scale));
+  const h = Math.max(1, Math.round(rawH * scale));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return null;
+
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(origImg, 0, 0, w, h);
+
+  const src = ctx.getImageData(0, 0, w, h);
+  const srcData = src.data;
+  const out = ctx.createImageData(w, h);
+  const outData = out.data;
+
+  const isOpaque = (x: number, y: number) => {
+    if (x < 0 || y < 0 || x >= w || y >= h) return false;
+    return srcData[(y * w + x) * 4 + 3] > 20;
+  };
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      const alpha = srcData[idx + 3];
+
+      if (alpha <= 20) {
+        // 원본에서 비어있는 투명 영역은 살짝 어둡게 마스킹해 활성 영역과 구분
+        outData[idx] = 10;
+        outData[idx + 1] = 14;
+        outData[idx + 2] = 20;
+        outData[idx + 3] = 70;
+        continue;
+      }
+
+      const isEdge =
+        !isOpaque(x - 1, y) ||
+        !isOpaque(x + 1, y) ||
+        !isOpaque(x, y - 1) ||
+        !isOpaque(x, y + 1);
+
+      if (isEdge) {
+        // 원본 시트 형태의 외곽 경계선을 밝은 시안색으로 강조
+        outData[idx] = 56;
+        outData[idx + 1] = 189;
+        outData[idx + 2] = 248;
+        outData[idx + 3] = 235;
+      } else {
+        // 내부는 원본 디테일(눈, 옷깃, 검날 등)이 비쳐 보이도록 반투명 투영
+        outData[idx] = srcData[idx];
+        outData[idx + 1] = srcData[idx + 1];
+        outData[idx + 2] = srcData[idx + 2];
+        outData[idx + 3] = Math.min(90, Math.round(alpha * 0.32));
+      }
+    }
+  }
+
+  ctx.putImageData(out, 0, 0);
+  return canvas.toDataURL("image/png");
+}

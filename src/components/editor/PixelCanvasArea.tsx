@@ -6,6 +6,7 @@ import {
   Check,
   Grid3X3,
   ImageIcon,
+  Layers,
   Maximize2,
   Move,
   RotateCcw,
@@ -15,6 +16,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import type { SheetUvGuideRegion } from "@/lib/sheet-guide";
 import {
   DEFAULT_IMAGE_ADJUSTMENTS,
   type CanvasViewMode,
@@ -34,12 +36,18 @@ interface PixelCanvasAreaProps {
   activeTool: EditorTool;
   zoom: number;
   showGrid: boolean;
+  showSheetGuide?: boolean;
+  sheetGuide?: {
+    contourUrl: string | null;
+    uvRegions: SheetUvGuideRegion[];
+  } | null;
   isLoadingTexture: boolean;
   canvasSize: { width: number; height: number };
   freeTransform?: ImageAdjustments | null;
   onViewModeChange: (mode: CanvasViewMode) => void;
   onZoomChange: (nextZoom: number) => void;
   onToggleGrid: () => void;
+  onToggleSheetGuide?: () => void;
   onFreeTransformChange?: (next: ImageAdjustments) => void;
   onApplyFreeTransform?: () => void;
   onCancelFreeTransform?: () => void;
@@ -72,12 +80,15 @@ export function PixelCanvasArea({
   activeTool,
   zoom,
   showGrid,
+  showSheetGuide = false,
+  sheetGuide = null,
   isLoadingTexture,
   canvasSize,
   freeTransform = null,
   onViewModeChange,
   onZoomChange,
   onToggleGrid,
+  onToggleSheetGuide,
   onFreeTransformChange,
   onApplyFreeTransform,
   onCancelFreeTransform,
@@ -477,6 +488,24 @@ export function PixelCanvasArea({
             <span>픽셀 격자</span>
           </button>
 
+          {onToggleSheetGuide && (
+            <button
+              type="button"
+              disabled={!selectedPath}
+              onClick={onToggleSheetGuide}
+              aria-pressed={showSheetGuide}
+              title="원래 시트의 윤곽선과 UV 부위 가이드 표시/숨김"
+              className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap border px-2 py-1 text-xs font-medium transition-colors disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#38bdf8] ${
+                showSheetGuide
+                  ? "border-[#38bdf8] bg-[#38bdf8]/15 text-sky-300"
+                  : "border-[#333a45] bg-[#181b21] text-slate-300 hover:bg-[#222730]"
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>시트 가이드</span>
+            </button>
+          )}
+
           <div className="flex items-center border border-[#333a45] bg-[#181b21]">
             <button
               type="button"
@@ -630,6 +659,82 @@ export function PixelCanvasArea({
                     );
                   })}
                 </>
+              )}
+
+              {/* Original Sheet Shape Silhouette & UV Part Guide Overlay */}
+              {showSheetGuide && sheetGuide && (
+                <div
+                  aria-label="원본 시트 형태 가이드"
+                  className="pointer-events-none absolute inset-0"
+                >
+                  {viewMode === "net" ? (
+                    (() => {
+                      const activeSlot = netSlots.find(
+                        (slot) => slot.path === selectedPath
+                      );
+                      if (!activeSlot) return null;
+                      return (
+                        <div
+                          className="absolute overflow-hidden"
+                          style={{
+                            left: `${activeSlot.col * netFaceSize.width * zoom}px`,
+                            top: `${activeSlot.row * netFaceSize.height * zoom}px`,
+                            width: `${netFaceSize.width * zoom}px`,
+                            height: `${netFaceSize.height * zoom}px`,
+                          }}
+                        >
+                          {sheetGuide.contourUrl && (
+                            /* eslint-disable-next-line @next/next/no-img-element */
+                            <img
+                              src={sheetGuide.contourUrl}
+                              alt=""
+                              aria-hidden="true"
+                              className="h-full w-full pixelated-canvas"
+                            />
+                          )}
+                        </div>
+                      );
+                    })()
+                  ) : (
+                    <>
+                      {sheetGuide.contourUrl && (
+                        /* eslint-disable-next-line @next/next/no-img-element */
+                        <img
+                          src={sheetGuide.contourUrl}
+                          alt=""
+                          aria-hidden="true"
+                          className="h-full w-full pixelated-canvas"
+                        />
+                      )}
+                      {sheetGuide.uvRegions.map((region) => {
+                        const pxW = region.w * displayWidth;
+                        const pxH = region.h * displayHeight;
+                        return (
+                          <div
+                            key={`${region.label}-${region.u}-${region.v}`}
+                            style={{
+                              left: `${region.u * 100}%`,
+                              top: `${region.v * 100}%`,
+                              width: `${region.w * 100}%`,
+                              height: `${region.h * 100}%`,
+                              borderColor: region.color,
+                            }}
+                            className="absolute border border-dashed"
+                          >
+                            {pxW >= 32 && pxH >= 18 && (
+                              <span
+                                style={{ backgroundColor: region.color }}
+                                className="inline-block px-1 py-0.5 font-mono text-[9px] font-bold leading-none text-slate-950 opacity-90"
+                              >
+                                {region.label}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </>
+                  )}
+                </div>
               )}
 
               {isLoadingTexture && (
