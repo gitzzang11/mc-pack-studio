@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import type JSZip from "jszip";
-import { Box, Grid2X2, RotateCcw } from "lucide-react";
+import { Box, Grid2X2, Leaf, RotateCcw } from "lucide-react";
 import {
   Voxel3DPreview,
   type VoxelPreviewKind,
@@ -45,7 +45,11 @@ export function LivePreviewPanel({
     path: string | null;
     value: { x: number; y: number };
   } | null>(null);
-  const [resolvedModelName, setResolvedModelName] = useState<string | null>(null);
+  const [modelInfo, setModelInfo] = useState<{
+    modelName: string;
+    hasBiomeTint: boolean;
+  }>({ modelName: "cube", hasBiomeTint: false });
+  const [biomeTintEnabled, setBiomeTintEnabled] = useState(true);
 
   const dragOriginRef = useRef<{
     x: number;
@@ -162,7 +166,8 @@ export function LivePreviewPanel({
                 zipInstance={zipInstance}
                 modifiedTextures={modifiedTextures}
                 rotation={rotation}
-                onModelResolved={setResolvedModelName}
+                biomeTintEnabled={biomeTintEnabled}
+                onModelResolved={setModelInfo}
               />
             </div>
 
@@ -175,12 +180,29 @@ export function LivePreviewPanel({
                 })
               }
               title="블록 모델 3D / 입체 아이템 모드 전환"
-              className="absolute top-1.5 left-1.5 max-w-44 truncate border border-[#333a45] bg-[#181b21]/90 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 hover:border-emerald-400 hover:text-emerald-300"
+              className="absolute top-1.5 left-1.5 max-w-36 truncate border border-[#333a45] bg-[#181b21]/90 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 hover:border-emerald-400 hover:text-emerald-300"
             >
               {activeKind === "block"
-                ? `블록 (${resolvedModelName ?? "cube"})`
+                ? `블록 (${modelInfo.modelName})`
                 : "입체 아이템"}
             </button>
+
+            {activeKind === "block" && modelInfo.hasBiomeTint && (
+              <button
+                type="button"
+                aria-pressed={biomeTintEnabled}
+                onClick={() => setBiomeTintEnabled((prev) => !prev)}
+                title="2D 원본은 회색조를 유지하고 3D 미리보기에만 인게임 바이옴 색조(초원/물)를 적용합니다"
+                className={`absolute top-1.5 right-1.5 flex items-center gap-1 border px-1.5 py-0.5 text-[10px] font-medium ${
+                  biomeTintEnabled
+                    ? "border-[#22c55e] bg-[#22c55e]/20 text-emerald-300"
+                    : "border-[#333a45] bg-[#181b21]/90 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Leaf className="h-3 w-3" aria-hidden="true" />
+                <span>바이옴</span>
+              </button>
+            )}
 
             <button
               type="button"

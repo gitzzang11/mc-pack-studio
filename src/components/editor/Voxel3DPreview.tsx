@@ -13,7 +13,8 @@ interface Voxel3DPreviewProps {
   zipInstance: JSZip | null;
   modifiedTextures: Map<string, Blob>;
   rotation: { x: number; y: number };
-  onModelResolved?: (modelName: string) => void;
+  biomeTintEnabled: boolean;
+  onModelResolved?: (info: { modelName: string; hasBiomeTint: boolean }) => void;
 }
 
 const BLOCK_VERT_SHADER = `
@@ -31,11 +32,12 @@ const BLOCK_FRAG_SHADER = `
   precision mediump float;
   uniform sampler2D uSampler;
   uniform float uShade;
+  uniform vec3 uTint;
   varying vec2 vTexCoord;
   void main() {
     vec4 tex = texture2D(uSampler, vTexCoord);
     if (tex.a < 0.1) discard;
-    gl_FragColor = vec4(tex.rgb * uShade, tex.a);
+    gl_FragColor = vec4(tex.rgb * uShade * uTint, tex.a);
   }
 `;
 
@@ -280,16 +282,23 @@ export function Voxel3DPreview({
   zipInstance,
   modifiedTextures,
   rotation,
+  biomeTintEnabled,
   onModelResolved,
 }: Voxel3DPreviewProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rotationRef = useRef(rotation);
+  const biomeTintRef = useRef(biomeTintEnabled);
   const renderSceneRef = useRef<(() => void) | null>(null);
   const onModelResolvedRef = useRef(onModelResolved);
 
   useEffect(() => {
     onModelResolvedRef.current = onModelResolved;
   }, [onModelResolved]);
+
+  useEffect(() => {
+    biomeTintRef.current = biomeTintEnabled;
+    renderSceneRef.current?.();
+  }, [biomeTintEnabled]);
 
   useEffect(() => {
     rotationRef.current = rotation;
@@ -320,7 +329,10 @@ export function Voxel3DPreview({
       gl.clearColor(0, 0, 0, 0);
 
       if (kind === "item") {
-        onModelResolvedRef.current?.("extruded_item");
+        onModelResolvedRef.current?.({
+          modelName: "extruded_item",
+          hasBiomeTint: false,
+        });
         const img = new Image();
         await new Promise<void>((resolve, reject) => {
           img.onload = () => resolve();
@@ -379,7 +391,10 @@ export function Voxel3DPreview({
       );
       if (cancelled) return;
 
-      onModelResolvedRef.current?.(resolved.modelName);
+      onModelResolvedRef.current?.({
+        modelName: resolved.modelName,
+        hasBiomeTint: resolved.hasBiomeTint,
+      });
 
       const program = compileProgram(gl, BLOCK_VERT_SHADER, BLOCK_FRAG_SHADER);
       programToDispose = program;
@@ -415,6 +430,7 @@ export function Voxel3DPreview({
           buf,
           tex: glTextures.get(quad.texturePath) ?? fallbackTex,
           shade: quad.shade,
+          tint: quad.tint,
         };
       });
 
@@ -422,6 +438,7 @@ export function Voxel3DPreview({
       const uvLoc = gl.getAttribLocation(program, "aTexCoord");
       const matrixLoc = gl.getUniformLocation(program, "uMatrix");
       const shadeLoc = gl.getUniformLocation(program, "uShade");
+      const tintLoc = gl.getUniformLocation(program, "uTint");
       const samplerLoc = gl.getUniformLocation(program, "uSampler");
 
       const draw = () => {
@@ -437,6 +454,7 @@ export function Voxel3DPreview({
         gl.uniformMatrix4fv(matrixLoc, false, mvp);
         gl.uniform1i(samplerLoc, 0);
 
+        const useBiomeTint = biomeTintRef.current;
         const stride = 5 * 4;
         for (const quad of preparedQuads) {
           gl.bindBuffer(gl.ARRAY_BUFFER, quad.buf);
@@ -448,6 +466,11 @@ export function Voxel3DPreview({
           gl.activeTexture(gl.TEXTURE0);
           gl.bindTexture(gl.TEXTURE_2D, quad.tex);
           gl.uniform1f(shadeLoc, quad.shade);
+          if (useBiomeTint && quad.tint) {
+            gl.uniform3f(tintLoc, quad.tint[0], quad.tint[1], quad.tint[2]);
+          } else {
+            gl.uniform3f(tintLoc, 1.0, 1.0, 1.0);
+          }
           gl.drawArrays(gl.TRIANGLES, 0, 6);
         }
       };

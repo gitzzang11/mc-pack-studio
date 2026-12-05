@@ -8,6 +8,7 @@ interface RawFaceDef {
   uv?: [number, number, number, number];
   texture: string;
   rotation?: number;
+  tintindex?: number;
 }
 
 interface RawRotationDef {
@@ -48,12 +49,14 @@ export interface ResolvedModelQuad {
   ];
   texturePath: string;
   shade: number;
+  tint: [number, number, number] | null;
 }
 
 export interface ResolvedBlockModel {
   modelName: string;
   quads: ResolvedModelQuad[];
   textures: Map<string, HTMLImageElement>;
+  hasBiomeTint: boolean;
 }
 
 const MODEL_PREFIX = "assets/minecraft/models/";
@@ -441,6 +444,25 @@ function applyElementRotation(
   return [(x - 8) / 16, (y - 8) / 16, (z - 8) / 16];
 }
 
+function getBiomeTintRgb(texturePath: string): [number, number, number] {
+  if (/water_(still|flow)/i.test(texturePath)) {
+    return [0.247, 0.463, 0.894]; // #3f76e4 Minecraft Plains Water
+  }
+  if (/spruce_leaves/i.test(texturePath)) {
+    return [0.38, 0.6, 0.38]; // #619961
+  }
+  if (/birch_leaves/i.test(texturePath)) {
+    return [0.502, 0.655, 0.333]; // #80a755
+  }
+  return [0.475, 0.753, 0.353]; // #79c05a Minecraft Plains Grass/Foliage
+}
+
+function isFallbackTintedTexture(texturePath: string): boolean {
+  return /(grass_block_top|grass_block_side_overlay|short_grass|tall_grass|fern|oak_leaves|spruce_leaves|birch_leaves|jungle_leaves|acacia_leaves|dark_oak_leaves|mangrove_leaves|vine|lily_pad|sugar_cane|water_still|water_flow)\.png$/i.test(
+    texturePath
+  );
+}
+
 export async function resolveBlockModelGeometry(
   selectedPath: string,
   livePreviewUrl: string | null,
@@ -492,8 +514,10 @@ export async function resolveBlockModelGeometry(
     uvs: ResolvedModelQuad["uvs"];
     texturePath: string;
     shade: number;
+    tint: [number, number, number] | null;
   }[] = [];
   const neededTextures = new Set<string>();
+  let hasBiomeTint = false;
 
   for (const el of filteredElements) {
     const dirs = Object.keys(el.faces) as ModelFaceDir[];
@@ -516,12 +540,18 @@ export async function resolveBlockModelGeometry(
       const uv = faceDef.uv ?? getDefaultFaceUv(dir, el.from, el.to);
       const uvs = getRotatedFaceUvs(uv, faceDef.rotation ?? 0);
       const shade = el.shade === false ? 1.0 : FACE_SHADES[dir];
+      const usesTint =
+        (faceDef.tintindex !== undefined && faceDef.tintindex >= 0) ||
+        (!discovered && isFallbackTintedTexture(texturePath));
+      const tint = usesTint ? getBiomeTintRgb(texturePath) : null;
+      if (tint) hasBiomeTint = true;
 
       rawQuads.push({
         corners,
         uvs,
         texturePath,
         shade,
+        tint,
       });
     }
   }
@@ -567,5 +597,5 @@ export async function resolveBlockModelGeometry(
     };
   });
 
-  return { modelName, quads, textures };
+  return { modelName, quads, textures, hasBiomeTint };
 }
