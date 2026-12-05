@@ -2,9 +2,17 @@
 
 import { useEffect, useRef } from "react";
 import type JSZip from "jszip";
-import { resolveBlockModelGeometry } from "@/lib/block-model-resolver";
+import {
+  resolveBlockModelGeometry,
+  type ResolvedModelQuad,
+} from "@/lib/block-model-resolver";
+import {
+  buildEntityModel,
+  buildEquippedWearableModel,
+  type WearableInfo,
+} from "@/lib/entity-model-builder";
 
-export type VoxelPreviewKind = "block" | "item";
+export type VoxelPreviewKind = "block" | "item" | "equipped" | "entity";
 
 interface Voxel3DPreviewProps {
   kind: VoxelPreviewKind;
@@ -12,6 +20,7 @@ interface Voxel3DPreviewProps {
   livePreviewUrl: string;
   zipInstance: JSZip | null;
   modifiedTextures: Map<string, Blob>;
+  wearableInfo: WearableInfo | null;
   rotation: { x: number; y: number };
   biomeTintEnabled: boolean;
   onModelResolved?: (info: { modelName: string; hasBiomeTint: boolean }) => void;
@@ -281,6 +290,7 @@ export function Voxel3DPreview({
   livePreviewUrl,
   zipInstance,
   modifiedTextures,
+  wearableInfo,
   rotation,
   biomeTintEnabled,
   onModelResolved,
@@ -320,6 +330,94 @@ export function Voxel3DPreview({
     const texturesToDispose: WebGLTexture[] = [];
     const buffersToDispose: WebGLBuffer[] = [];
     let programToDispose: WebGLProgram | null = null;
+
+    const setupTexturedQuads = (
+      quads: ResolvedModelQuad[],
+      texturesMap: Map<string, HTMLImageElement>,
+      distance: number
+    ) => {
+      const program = compileProgram(gl, BLOCK_VERT_SHADER, BLOCK_FRAG_SHADER);
+      programToDispose = program;
+
+      const glTextures = new Map<string, WebGLTexture>();
+      for (const [path, img] of texturesMap.entries()) {
+        const tex = uploadNearestTexture(gl, img);
+        texturesToDispose.push(tex);
+        glTextures.set(path, tex);
+      }
+
+      const fallbackTex = Array.from(glTextures.values())[0];
+      if (!fallbackTex) return;
+
+      const preparedQuads = quads.map((quad) => {
+        const [p0, p1, p2, p3] = quad.corners;
+        const [uv0, uv1, uv2, uv3] = quad.uvs;
+        const data = new Float32Array([
+          ...p0, ...uv0,
+          ...p1, ...uv1,
+          ...p2, ...uv2,
+          ...p0, ...uv0,
+          ...p2, ...uv2,
+          ...p3, ...uv3,
+        ]);
+        const buf = gl.createBuffer();
+        if (!buf) throw new Error("WebGL 버퍼 생성 실패");
+        buffersToDispose.push(buf);
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+        gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+
+        return {
+          buf,
+          tex: glTextures.get(quad.texturePath) ?? fallbackTex,
+          shade: quad.shade,
+          tint: quad.tint,
+        };
+      });
+
+      const posLoc = gl.getAttribLocation(program, "aPosition");
+      const uvLoc = gl.getAttribLocation(program, "aTexCoord");
+      const matrixLoc = gl.getUniformLocation(program, "uMatrix");
+      const shadeLoc = gl.getUniformLocation(program, "uShade");
+      const tintLoc = gl.getUniformLocation(program, "uTint");
+      const samplerLoc = gl.getUniformLocation(program, "uSampler");
+
+      const draw = () => {
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.disable(gl.CULL_FACE);
+        gl.useProgram(program);
+
+        const mvp = createMvpMatrix(
+          rotationRef.current.x,
+          rotationRef.current.y,
+          distance
+        );
+        gl.uniformMatrix4fv(matrixLoc, false, mvp);
+        gl.uniform1i(samplerLoc, 0);
+
+        const useBiomeTint = biomeTintRef.current;
+        const stride = 5 * 4;
+        for (const quad of preparedQuads) {
+          gl.bindBuffer(gl.ARRAY_BUFFER, quad.buf);
+          gl.enableVertexAttribArray(posLoc);
+          gl.vertexAttribPointer(posLoc, 3, gl.FLOAT, false, stride, 0);
+          gl.enableVertexAttribArray(uvLoc);
+          gl.vertexAttribPointer(uvLoc, 2, gl.FLOAT, false, stride, 3 * 4);
+
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, quad.tex);
+          gl.uniform1f(shadeLoc, quad.shade);
+          if (useBiomeTint && quad.tint) {
+            gl.uniform3f(tintLoc, quad.tint[0], quad.tint[1], quad.tint[2]);
+          } else {
+            gl.uniform3f(tintLoc, 1.0, 1.0, 1.0);
+          }
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+        }
+      };
+
+      renderSceneRef.current = draw;
+      draw();
+    };
 
     const setupAndRender = async () => {
       gl.viewport(0, 0, canvas.width, canvas.height);
@@ -382,6 +480,39 @@ export function Voxel3DPreview({
         return;
       }
 
+      if (kind === "equipped" && wearableInfo) {
+        const equipped = await buildEquippedWearableModel(
+          wearableInfo,
+          selectedPath,
+          livePreviewUrl,
+          zipInstance,
+          modifiedTextures
+        );
+        if (cancelled) return;
+        onModelResolvedRef.current?.({
+          modelName: equipped.modelLabel,
+          hasBiomeTint: false,
+        });
+        setupTexturedQuads(equipped.quads, equipped.textures, 2.55);
+        return;
+      }
+
+      if (kind === "entity") {
+        const entity = await buildEntityModel(
+          selectedPath,
+          livePreviewUrl,
+          zipInstance,
+          modifiedTextures
+        );
+        if (cancelled) return;
+        onModelResolvedRef.current?.({
+          modelName: entity.modelLabel,
+          hasBiomeTint: false,
+        });
+        setupTexturedQuads(entity.quads, entity.textures, 2.55);
+        return;
+      }
+
       // True Minecraft Block Model JSON Geometry Mode
       const resolved = await resolveBlockModelGeometry(
         selectedPath,
@@ -395,88 +526,7 @@ export function Voxel3DPreview({
         modelName: resolved.modelName,
         hasBiomeTint: resolved.hasBiomeTint,
       });
-
-      const program = compileProgram(gl, BLOCK_VERT_SHADER, BLOCK_FRAG_SHADER);
-      programToDispose = program;
-
-      const glTextures = new Map<string, WebGLTexture>();
-      for (const [path, img] of resolved.textures.entries()) {
-        const tex = uploadNearestTexture(gl, img);
-        texturesToDispose.push(tex);
-        glTextures.set(path, tex);
-      }
-
-      const fallbackTex = Array.from(glTextures.values())[0];
-      if (!fallbackTex) return;
-
-      const preparedQuads = resolved.quads.map((quad) => {
-        const [p0, p1, p2, p3] = quad.corners;
-        const [uv0, uv1, uv2, uv3] = quad.uvs;
-        const data = new Float32Array([
-          ...p0, ...uv0,
-          ...p1, ...uv1,
-          ...p2, ...uv2,
-          ...p0, ...uv0,
-          ...p2, ...uv2,
-          ...p3, ...uv3,
-        ]);
-        const buf = gl.createBuffer();
-        if (!buf) throw new Error("WebGL 버퍼 생성 실패");
-        buffersToDispose.push(buf);
-        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-        gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-
-        return {
-          buf,
-          tex: glTextures.get(quad.texturePath) ?? fallbackTex,
-          shade: quad.shade,
-          tint: quad.tint,
-        };
-      });
-
-      const posLoc = gl.getAttribLocation(program, "aPosition");
-      const uvLoc = gl.getAttribLocation(program, "aTexCoord");
-      const matrixLoc = gl.getUniformLocation(program, "uMatrix");
-      const shadeLoc = gl.getUniformLocation(program, "uShade");
-      const tintLoc = gl.getUniformLocation(program, "uTint");
-      const samplerLoc = gl.getUniformLocation(program, "uSampler");
-
-      const draw = () => {
-        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-        gl.disable(gl.CULL_FACE);
-        gl.useProgram(program);
-
-        const mvp = createMvpMatrix(
-          rotationRef.current.x,
-          rotationRef.current.y,
-          2.65
-        );
-        gl.uniformMatrix4fv(matrixLoc, false, mvp);
-        gl.uniform1i(samplerLoc, 0);
-
-        const useBiomeTint = biomeTintRef.current;
-        const stride = 5 * 4;
-        for (const quad of preparedQuads) {
-          gl.bindBuffer(gl.ARRAY_BUFFER, quad.buf);
-          gl.enableVertexAttribArray(posLoc);
-          gl.vertexAttribPointer(posLoc, 3, gl.FLOAT, false, stride, 0);
-          gl.enableVertexAttribArray(uvLoc);
-          gl.vertexAttribPointer(uvLoc, 2, gl.FLOAT, false, stride, 3 * 4);
-
-          gl.activeTexture(gl.TEXTURE0);
-          gl.bindTexture(gl.TEXTURE_2D, quad.tex);
-          gl.uniform1f(shadeLoc, quad.shade);
-          if (useBiomeTint && quad.tint) {
-            gl.uniform3f(tintLoc, quad.tint[0], quad.tint[1], quad.tint[2]);
-          } else {
-            gl.uniform3f(tintLoc, 1.0, 1.0, 1.0);
-          }
-          gl.drawArrays(gl.TRIANGLES, 0, 6);
-        }
-      };
-
-      renderSceneRef.current = draw;
-      draw();
+      setupTexturedQuads(resolved.quads, resolved.textures, 2.65);
     };
 
     void setupAndRender();
@@ -488,19 +538,30 @@ export function Voxel3DPreview({
       for (const buf of buffersToDispose) gl.deleteBuffer(buf);
       if (programToDispose) gl.deleteProgram(programToDispose);
     };
-  }, [kind, livePreviewUrl, modifiedTextures, selectedPath, zipInstance]);
+  }, [
+    kind,
+    livePreviewUrl,
+    modifiedTextures,
+    selectedPath,
+    wearableInfo,
+    zipInstance,
+  ]);
 
   return (
     <canvas
       ref={canvasRef}
-      width={220}
-      height={220}
+      width={240}
+      height={240}
       aria-label={
-        kind === "item"
-          ? "인게임 3D 아이템 미리보기"
-          : "인게임 3D 블록 모델 미리보기"
+        kind === "equipped"
+          ? "인게임 방어구 착용 3D 미리보기"
+          : kind === "entity"
+            ? "인게임 엔티티 3D 미리보기"
+            : kind === "item"
+              ? "인게임 3D 아이템 미리보기"
+              : "인게임 3D 블록 모델 미리보기"
       }
-      className="h-28 w-28 pointer-events-none pixelated-canvas color-critical"
+      className="h-32 w-32 pointer-events-none pixelated-canvas color-critical"
     />
   );
 }

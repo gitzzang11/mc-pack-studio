@@ -30,6 +30,7 @@ interface ToolPanelProps {
   onSelectTool: (tool: EditorTool) => void;
   onPreviewColor: (hex: string) => void;
   onSelectColor: (hex: string) => void;
+  onSelectTexturePath?: (path: string) => void;
   onTransformCanvas: (mode: CanvasTransformMode) => void;
   onResetTexture: () => void;
 }
@@ -84,6 +85,7 @@ export const ToolPanel = memo(function ToolPanel({
   onSelectTool,
   onPreviewColor,
   onSelectColor,
+  onSelectTexturePath,
   onTransformCanvas,
   onResetTexture,
 }: ToolPanelProps) {
@@ -97,13 +99,14 @@ export const ToolPanel = memo(function ToolPanel({
       aria-label="실시간 미리보기 및 픽셀 에디팅 도구"
       className="flex w-68 shrink-0 flex-col gap-3.5 overflow-y-auto border-l-2 border-[#333a45] bg-[#181b21] p-3.5"
     >
-      {/* Live 3D Block & Tile Preview */}
+      {/* Live 3D Block, Equipped, Entity & Tile Preview */}
       <LivePreviewPanel
         previewUrl={livePreviewUrl}
         selectedPath={selectedPath}
         canvasSize={canvasSize}
         zipInstance={zipInstance}
         modifiedTextures={modifiedTextures}
+        onSelectTexturePath={onSelectTexturePath}
       />
 
       {/* Tools Section */}

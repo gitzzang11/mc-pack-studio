@@ -700,6 +700,7 @@ export function ResourcePackEditor() {
           onSelectTool={setActiveTool}
           onPreviewColor={setActiveColor}
           onSelectColor={recordRecentColor}
+          onSelectTexturePath={handleSelectTexturePath}
           onTransformCanvas={handleTransformCanvas}
           onResetTexture={handleResetTextureClick}
         />

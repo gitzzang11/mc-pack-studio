@@ -1,12 +1,13 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type JSZip from "jszip";
-import { Box, Grid2X2, Leaf, RotateCcw } from "lucide-react";
+import { Box, Grid2X2, Leaf, RotateCcw, Shirt } from "lucide-react";
 import {
   Voxel3DPreview,
   type VoxelPreviewKind,
 } from "@/components/editor/Voxel3DPreview";
+import { resolveWearableEquipmentInfo } from "@/lib/entity-model-builder";
 
 interface LivePreviewPanelProps {
   previewUrl: string | null;
@@ -14,15 +15,22 @@ interface LivePreviewPanelProps {
   canvasSize: { width: number; height: number };
   zipInstance: JSZip | null;
   modifiedTextures: Map<string, Blob>;
+  onSelectTexturePath?: (path: string) => void;
 }
 
 type PreviewMode = "3d" | "tile";
 
 const DEFAULT_BLOCK_ROTATION = { x: 24, y: -36 };
 const DEFAULT_ITEM_ROTATION = { x: 10, y: -26 };
+const DEFAULT_CHARACTER_ROTATION = { x: 12, y: -28 };
 
-function getDefaultKind(path: string | null): VoxelPreviewKind {
+function getDefaultKind(
+  path: string | null,
+  isWearable: boolean
+): VoxelPreviewKind {
   if (!path) return "block";
+  if (isWearable) return "equipped";
+  if (/\/entity\//i.test(path)) return "entity";
   if (/\/(item|mob_effect|particle|map|painting)\//i.test(path)) {
     return "item";
   }
@@ -35,6 +43,7 @@ export function LivePreviewPanel({
   canvasSize,
   zipInstance,
   modifiedTextures,
+  onSelectTexturePath,
 }: LivePreviewPanelProps) {
   const [mode, setMode] = useState<PreviewMode>("3d");
   const [kindOverride, setKindOverride] = useState<{
@@ -58,13 +67,22 @@ export function LivePreviewPanel({
     ry: number;
   } | null>(null);
 
+  const wearableInfo = useMemo(
+    () => resolveWearableEquipmentInfo(selectedPath, zipInstance, modifiedTextures),
+    [modifiedTextures, selectedPath, zipInstance]
+  );
+
   const activeKind: VoxelPreviewKind =
     kindOverride && kindOverride.path === selectedPath
       ? kindOverride.kind
-      : getDefaultKind(selectedPath);
+      : getDefaultKind(selectedPath, Boolean(wearableInfo));
 
   const defaultRotation =
-    activeKind === "item" ? DEFAULT_ITEM_ROTATION : DEFAULT_BLOCK_ROTATION;
+    activeKind === "equipped" || activeKind === "entity"
+      ? DEFAULT_CHARACTER_ROTATION
+      : activeKind === "item"
+        ? DEFAULT_ITEM_ROTATION
+        : DEFAULT_BLOCK_ROTATION;
 
   const rotation =
     rotationState && rotationState.path === selectedPath
@@ -72,6 +90,11 @@ export function LivePreviewPanel({
       : defaultRotation;
 
   const isAnimatedStrip = canvasSize.height > canvasSize.width;
+  const canToggleWearable = Boolean(wearableInfo) && /\/item\//i.test(selectedPath ?? "");
+  const canEditWornSheet =
+    Boolean(wearableInfo) &&
+    wearableInfo?.equipmentTexturePath !== selectedPath &&
+    Boolean(onSelectTexturePath);
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (mode !== "3d") return;
@@ -101,6 +124,15 @@ export function LivePreviewPanel({
   const handlePointerUp = () => {
     dragOriginRef.current = null;
   };
+
+  const badgeText =
+    activeKind === "equipped"
+      ? `착용 (${modelInfo.modelName})`
+      : activeKind === "entity"
+        ? `엔티티 (${modelInfo.modelName})`
+        : activeKind === "block"
+          ? `블록 (${modelInfo.modelName})`
+          : "입체 아이템";
 
   return (
     <section
@@ -145,7 +177,7 @@ export function LivePreviewPanel({
         </div>
       </div>
 
-      <div className="mc-panel relative flex h-36 items-center justify-center overflow-hidden bg-[#111419]">
+      <div className="mc-panel relative flex h-40 items-center justify-center overflow-hidden bg-[#111419]">
         {!previewUrl || !selectedPath ? (
           <span className="text-[11px] text-slate-500">미리보기 없음</span>
         ) : mode === "3d" ? (
@@ -165,6 +197,7 @@ export function LivePreviewPanel({
                 livePreviewUrl={previewUrl}
                 zipInstance={zipInstance}
                 modifiedTextures={modifiedTextures}
+                wearableInfo={wearableInfo}
                 rotation={rotation}
                 biomeTintEnabled={biomeTintEnabled}
                 onModelResolved={setModelInfo}
@@ -173,19 +206,46 @@ export function LivePreviewPanel({
 
             <button
               type="button"
-              onClick={() =>
-                setKindOverride({
-                  path: selectedPath,
-                  kind: activeKind === "block" ? "item" : "block",
-                })
-              }
-              title="블록 모델 3D / 입체 아이템 모드 전환"
+              onClick={() => {
+                let nextKind: VoxelPreviewKind = "block";
+                if (canToggleWearable) {
+                  nextKind = activeKind === "equipped" ? "item" : "equipped";
+                } else if (activeKind === "block") {
+                  nextKind = "item";
+                } else if (activeKind === "item") {
+                  nextKind = /\/entity\//i.test(selectedPath) ? "entity" : "block";
+                } else if (activeKind === "entity") {
+                  nextKind = "item";
+                }
+                setKindOverride({ path: selectedPath, kind: nextKind });
+              }}
+              title="3D 미리보기 모드 전환"
               className="absolute top-1.5 left-1.5 max-w-36 truncate border border-[#333a45] bg-[#181b21]/90 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 hover:border-emerald-400 hover:text-emerald-300"
             >
-              {activeKind === "block"
-                ? `블록 (${modelInfo.modelName})`
-                : "입체 아이템"}
+              {badgeText}
             </button>
+
+            {canToggleWearable && (
+              <button
+                type="button"
+                aria-pressed={activeKind === "equipped"}
+                onClick={() =>
+                  setKindOverride({
+                    path: selectedPath,
+                    kind: activeKind === "equipped" ? "item" : "equipped",
+                  })
+                }
+                title="착용샷 / 입체 아이템 전환"
+                className={`absolute top-1.5 right-1.5 flex items-center gap-1 border px-1.5 py-0.5 text-[10px] font-medium ${
+                  activeKind === "equipped"
+                    ? "border-[#22c55e] bg-[#22c55e]/20 text-emerald-300"
+                    : "border-[#333a45] bg-[#181b21]/90 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Shirt className="h-3 w-3" aria-hidden="true" />
+                <span>{activeKind === "equipped" ? "착용샷" : "아이템"}</span>
+              </button>
+            )}
 
             {activeKind === "block" && modelInfo.hasBiomeTint && (
               <button
@@ -242,6 +302,17 @@ export function LivePreviewPanel({
           </div>
         )}
       </div>
+
+      {canEditWornSheet && wearableInfo && (
+        <button
+          type="button"
+          onClick={() => onSelectTexturePath?.(wearableInfo.equipmentTexturePath)}
+          className="mt-1.5 flex w-full items-center justify-center gap-1.5 border border-[#333a45] bg-[#13161b] py-1 text-[11px] font-medium text-emerald-300 hover:border-[#22c55e] hover:bg-[#22c55e]/10"
+        >
+          <Shirt className="h-3 w-3" aria-hidden="true" />
+          <span>실제 착용 방어구 시트 편집하기</span>
+        </button>
+      )}
     </section>
   );
 }

@@ -141,12 +141,44 @@ function lookupKoByStem(
   );
 }
 
+const ARMOR_MATERIAL_KO: Record<string, string> = {
+  leather: "가죽",
+  leather_overlay: "가죽 (오버레이)",
+  chainmail: "사슬",
+  iron: "철",
+  gold: "금",
+  golden: "금",
+  diamond: "다이아몬드",
+  netherite: "네더라이트",
+  turtle_scute: "거북 등딱지",
+  turtle: "거북 등딱지",
+};
+
 export function resolveTextureKoName(
   path: string,
   koLang: Record<string, string>
 ): string {
   const fileName = path.slice(path.lastIndexOf("/") + 1);
   const stem = fileName.replace(/\.png$/i, "");
+
+  if (/\/equipment\/humanoid\/([^/]+)\.png$/i.test(path)) {
+    const mat = path.match(/\/equipment\/humanoid\/([^/]+)\.png$/i)![1].toLowerCase();
+    return `${ARMOR_MATERIAL_KO[mat] ?? mat} 갑옷 (착용 시트)`;
+  }
+  if (/\/equipment\/humanoid_leggings\/([^/]+)\.png$/i.test(path)) {
+    const mat = path
+      .match(/\/equipment\/humanoid_leggings\/([^/]+)\.png$/i)![1]
+      .toLowerCase();
+    return `${ARMOR_MATERIAL_KO[mat] ?? mat} 레깅스 (착용 시트)`;
+  }
+  if (/\/equipment\/wings\/elytra\.png$/i.test(path)) {
+    return "겉날개 (착용 시트)";
+  }
+  if (/\/models\/armor\/([^/]+)_layer_([12])\.png$/i.test(path)) {
+    const m = path.match(/\/models\/armor\/([^/]+)_layer_([12])\.png$/i)!;
+    const mat = ARMOR_MATERIAL_KO[m[1].toLowerCase()] ?? m[1];
+    return m[2] === "2" ? `${mat} 레깅스 (착용 시트)` : `${mat} 갑옷 (착용 시트)`;
+  }
 
   if (EXTRA_STEM_ALIASES[stem]) {
     return EXTRA_STEM_ALIASES[stem];
