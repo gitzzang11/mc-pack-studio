@@ -8,6 +8,7 @@ import {
   Settings2,
   Undo2,
 } from "lucide-react";
+import { BrandLogo } from "@/components/editor/BrandLogo";
 import type { ResourcePackMeta } from "@/types/editor";
 
 interface HeaderBarProps {
@@ -39,17 +40,7 @@ export const HeaderBar = memo(function HeaderBar({
     <header className="flex h-14 shrink-0 items-center justify-between border-b-2 border-[#333a45] bg-[#181b21] px-4 select-none">
       {/* Left: Brand & Loaded Pack Info */}
       <div className="flex items-center gap-3 min-w-0">
-        <div
-          className="flex h-9 w-9 shrink-0 items-center justify-center border-2 border-[#16a34a] bg-[#22c55e]/15 text-[#4ade80]"
-          aria-hidden="true"
-        >
-          <div className="grid grid-cols-2 gap-0.5">
-            <span className="h-2 w-2 bg-[#4ade80]" />
-            <span className="h-2 w-2 bg-[#22c55e]" />
-            <span className="h-2 w-2 bg-[#16a34a]" />
-            <span className="h-2 w-2 bg-[#4ade80]" />
-          </div>
-        </div>
+        <BrandLogo className="h-9 w-9 shrink-0 drop-shadow-sm" />
 
         <div className="min-w-0">
           <div className="flex items-center gap-2">
