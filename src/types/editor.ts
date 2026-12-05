@@ -8,6 +8,30 @@ export type EditorTool =
 
 export type ImageImportMode = "pixelated" | "hd";
 
+export interface ImageAdjustments {
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  hue: number;
+  scale: number;
+  offsetX: number;
+  offsetY: number;
+  rotation: number;
+  smooth: boolean;
+}
+
+export const DEFAULT_IMAGE_ADJUSTMENTS: ImageAdjustments = {
+  brightness: 0,
+  contrast: 0,
+  saturation: 0,
+  hue: 0,
+  scale: 1,
+  offsetX: 0,
+  offsetY: 0,
+  rotation: 0,
+  smooth: false,
+};
+
 export type PackFilter = "all" | "block" | "item" | "other" | "modified";
 
 export type SidebarBrowseMode = "category" | "tree";

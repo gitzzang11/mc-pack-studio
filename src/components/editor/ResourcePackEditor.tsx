@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type JSZip from "jszip";
 import { FileTreeSidebar } from "@/components/editor/FileTreeSidebar";
 import { HeaderBar } from "@/components/editor/HeaderBar";
+import { ImageAdjustDialog } from "@/components/editor/ImageAdjustDialog";
 import { PackSettingsDialog } from "@/components/editor/PackSettingsDialog";
 import { PixelCanvasArea } from "@/components/editor/PixelCanvasArea";
 import { StatusBar } from "@/components/editor/StatusBar";
@@ -67,6 +68,9 @@ export function ResourcePackEditor() {
   const [isLoadingZip, setIsLoadingZip] = useState(true);
   const [isExportingZip, setIsExportingZip] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [adjustSource, setAdjustSource] = useState<HTMLCanvasElement | null>(
+    null
+  );
 
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [modifiedTextures, setModifiedTextures] = useState<Map<string, Blob>>(
@@ -375,6 +379,8 @@ export function ResourcePackEditor() {
     applyTransform,
     resizeCurrentTexture,
     importImageToCanvas,
+    captureAdjustmentSource,
+    applyImageAdjustments,
     resetCurrentTexture,
     handlePointerDown,
     handlePointerMove,
@@ -722,6 +728,12 @@ export function ResourcePackEditor() {
           onImportImage={(file, mode) => {
             void importImageToCanvas(file, mode);
           }}
+          onOpenImageAdjust={() => {
+            const snapshot = captureAdjustmentSource();
+            if (snapshot) {
+              setAdjustSource(snapshot);
+            }
+          }}
           onResetTexture={handleResetTextureClick}
         />
       </div>
@@ -745,6 +757,17 @@ export function ResourcePackEditor() {
         onClose={() => setIsSettingsOpen(false)}
         onSave={(fmt, desc) => void handleSavePackSettings(fmt, desc)}
       />
+
+      {adjustSource && (
+        <ImageAdjustDialog
+          sourceCanvas={adjustSource}
+          textureLabel={selectedKoreanName ?? selectedPath ?? "텍스처"}
+          onClose={() => setAdjustSource(null)}
+          onApply={(adjustments) => {
+            void applyImageAdjustments(adjustSource, adjustments);
+          }}
+        />
+      )}
     </div>
   );
 }

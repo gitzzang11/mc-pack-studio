@@ -1,4 +1,8 @@
-import type { CanvasTransformMode, CursorPosition } from "@/types/editor";
+import type {
+  CanvasTransformMode,
+  CursorPosition,
+  ImageAdjustments,
+} from "@/types/editor";
 
 export const MINECRAFT_PALETTE: readonly string[] = [
   "#1d1d21", // Black / Obsidian
@@ -431,4 +435,154 @@ export function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
       }
     }, "image/png");
   });
+}
+
+function rgbToHslNormalized(
+  r: number,
+  g: number,
+  b: number
+): [number, number, number] {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+
+  if (max === min) {
+    return [0, 0, l];
+  }
+
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === rn) {
+    h = (gn - bn) / d + (gn < bn ? 6 : 0);
+  } else if (max === gn) {
+    h = (bn - rn) / d + 2;
+  } else {
+    h = (rn - gn) / d + 4;
+  }
+  return [h / 6, s, l];
+}
+
+function hueToRgbChannel(p: number, q: number, t: number): number {
+  let tn = t;
+  if (tn < 0) tn += 1;
+  if (tn > 1) tn -= 1;
+  if (tn < 1 / 6) return p + (q - p) * 6 * tn;
+  if (tn < 1 / 2) return q;
+  if (tn < 2 / 3) return p + (q - p) * (2 / 3 - tn) * 6;
+  return p;
+}
+
+function hslToRgbNormalized(
+  h: number,
+  s: number,
+  l: number
+): [number, number, number] {
+  if (s === 0) {
+    const v = Math.round(l * 255);
+    return [v, v, v];
+  }
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  return [
+    Math.round(hueToRgbChannel(p, q, h + 1 / 3) * 255),
+    Math.round(hueToRgbChannel(p, q, h) * 255),
+    Math.round(hueToRgbChannel(p, q, h - 1 / 3) * 255),
+  ];
+}
+
+/**
+ * 원본 캔버스에 위치/크기/회전 및 밝기/대비/채도/색조 보정을 적용해 대상 캔버스에 렌더링
+ */
+export function renderAdjustedImageToCanvas(
+  source: HTMLCanvasElement,
+  target: HTMLCanvasElement,
+  adj: ImageAdjustments
+): void {
+  const ctx = target.getContext("2d", { willReadFrequently: true });
+  if (!ctx || target.width <= 0 || target.height <= 0) return;
+
+  ctx.save();
+  ctx.clearRect(0, 0, target.width, target.height);
+  ctx.imageSmoothingEnabled = adj.smooth;
+  if (adj.smooth) {
+    ctx.imageSmoothingQuality = "high";
+  }
+
+  const dx = (adj.offsetX / 100) * target.width;
+  const dy = (adj.offsetY / 100) * target.height;
+  ctx.translate(target.width / 2 + dx, target.height / 2 + dy);
+  if (adj.rotation !== 0) {
+    ctx.rotate((adj.rotation * Math.PI) / 180);
+  }
+  ctx.scale(adj.scale, adj.scale);
+  ctx.drawImage(
+    source,
+    -target.width / 2,
+    -target.height / 2,
+    target.width,
+    target.height
+  );
+  ctx.restore();
+
+  const needsColorPass =
+    adj.brightness !== 0 ||
+    adj.contrast !== 0 ||
+    adj.saturation !== 0 ||
+    adj.hue !== 0;
+  if (!needsColorPass) return;
+
+  const imgData = ctx.getImageData(0, 0, target.width, target.height);
+  const data = imgData.data;
+  const brightnessOffset = (adj.brightness / 100) * 255;
+  const contrastRaw = Math.max(-99, Math.min(99, adj.contrast)) * 2.55;
+  const contrastFactor =
+    adj.contrast === 0
+      ? 1
+      : (259 * (contrastRaw + 255)) / (255 * (259 - contrastRaw));
+  const hueShift = adj.hue / 360;
+  const satShift = adj.saturation / 100;
+  const needsHsl = adj.hue !== 0 || adj.saturation !== 0;
+
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] === 0) continue;
+
+    let r = data[i] + brightnessOffset;
+    let g = data[i + 1] + brightnessOffset;
+    let b = data[i + 2] + brightnessOffset;
+
+    if (contrastFactor !== 1) {
+      r = contrastFactor * (r - 128) + 128;
+      g = contrastFactor * (g - 128) + 128;
+      b = contrastFactor * (b - 128) + 128;
+    }
+
+    r = Math.max(0, Math.min(255, r));
+    g = Math.max(0, Math.min(255, g));
+    b = Math.max(0, Math.min(255, b));
+
+    if (needsHsl) {
+      const [h, s, l] = rgbToHslNormalized(r, g, b);
+      const nextH = (((h + hueShift) % 1) + 1) % 1;
+      let nextS = s;
+      if (satShift < 0) {
+        nextS = Math.max(0, s * (1 + satShift));
+      } else if (satShift > 0 && s > 0.001) {
+        nextS = Math.min(1, s + (1 - s) * satShift);
+      }
+      const [nr, ng, nb] = hslToRgbNormalized(nextH, nextS, l);
+      data[i] = nr;
+      data[i + 1] = ng;
+      data[i + 2] = nb;
+    } else {
+      data[i] = Math.round(r);
+      data[i + 1] = Math.round(g);
+      data[i + 2] = Math.round(b);
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
 }

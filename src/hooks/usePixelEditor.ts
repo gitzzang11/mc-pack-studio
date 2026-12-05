@@ -9,6 +9,7 @@ import {
   getLinePixels,
   loadImageFromBlob,
   paintBrushAtPixel,
+  renderAdjustedImageToCanvas,
   resizeCanvasPixels,
   rgbaToHex,
   transformCanvasPixels,
@@ -18,6 +19,7 @@ import type {
   CanvasViewMode,
   CursorPosition,
   EditorTool,
+  ImageAdjustments,
   ImageImportMode,
   NetFaceSlot,
 } from "@/types/editor";
@@ -1284,6 +1286,86 @@ export function usePixelEditor({
     viewMode,
   ]);
 
+  const captureAdjustmentSource = useCallback((): HTMLCanvasElement | null => {
+    if (!selectedPath || isLoadingTexture) return null;
+
+    if (viewMode === "net") {
+      const buf = netBuffersRef.current.get(selectedPath);
+      if (!buf) return null;
+      const copy = document.createElement("canvas");
+      const faceH =
+        buf.height >= buf.width * 2 && buf.height % buf.width === 0
+          ? buf.width
+          : buf.height;
+      copy.width = buf.width;
+      copy.height = faceH;
+      const cCtx = copy.getContext("2d", { willReadFrequently: true });
+      if (!cCtx) return null;
+      cCtx.imageSmoothingEnabled = false;
+      cCtx.drawImage(buf, 0, 0, buf.width, faceH, 0, 0, buf.width, faceH);
+      return copy;
+    }
+
+    const canvas = canvasRef.current;
+    if (!canvas || canvas.width <= 0 || canvas.height <= 0) return null;
+    const copy = document.createElement("canvas");
+    copy.width = canvas.width;
+    copy.height = canvas.height;
+    const cCtx = copy.getContext("2d", { willReadFrequently: true });
+    if (!cCtx) return null;
+    cCtx.imageSmoothingEnabled = false;
+    cCtx.drawImage(canvas, 0, 0);
+    return copy;
+  }, [isLoadingTexture, selectedPath, viewMode]);
+
+  const applyImageAdjustments = useCallback(
+    async (source: HTMLCanvasElement, adjustments: ImageAdjustments) => {
+      if (!selectedPath || isLoadingTexture) return;
+
+      if (viewMode === "net") {
+        const buf = netBuffersRef.current.get(selectedPath);
+        if (!buf) return;
+        captureNetBeforeSnapshots();
+        const faceH =
+          buf.height >= buf.width * 2 && buf.height % buf.width === 0
+            ? buf.width
+            : buf.height;
+        const temp = document.createElement("canvas");
+        temp.width = buf.width;
+        temp.height = faceH;
+        renderAdjustedImageToCanvas(source, temp, adjustments);
+
+        const bCtx = buf.getContext("2d", { willReadFrequently: true });
+        if (!bCtx) return;
+        bCtx.imageSmoothingEnabled = false;
+        bCtx.clearRect(0, 0, buf.width, faceH);
+        bCtx.drawImage(temp, 0, 0);
+
+        netTouchedPathsRef.current.add(selectedPath);
+        blitAllSlotsToNetCanvas(selectedPath);
+        await commitNetTransaction();
+        onSuccess?.("이미지 조정이 적용되었습니다.");
+        return;
+      }
+
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      renderAdjustedImageToCanvas(source, canvas, adjustments);
+      await commitSingleSnapshot();
+      onSuccess?.("이미지 조정이 적용되었습니다.");
+    },
+    [
+      blitAllSlotsToNetCanvas,
+      captureNetBeforeSnapshots,
+      commitNetTransaction,
+      commitSingleSnapshot,
+      isLoadingTexture,
+      onSuccess,
+      selectedPath,
+      viewMode,
+    ]
+  );
+
   return {
     canvasRef,
     canvasSize,
@@ -1298,6 +1380,8 @@ export function usePixelEditor({
     applyTransform,
     resizeCurrentTexture,
     importImageToCanvas,
+    captureAdjustmentSource,
+    applyImageAdjustments,
     resetCurrentTexture,
     handlePointerDown,
     handlePointerMove,

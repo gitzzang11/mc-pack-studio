@@ -12,6 +12,7 @@ import {
   Pipette,
   RotateCcw,
   RotateCw,
+  SlidersHorizontal,
 } from "lucide-react";
 import { ColorWheelPicker } from "@/components/editor/ColorWheelPicker";
 import { LivePreviewPanel } from "@/components/editor/LivePreviewPanel";
@@ -42,6 +43,7 @@ interface ToolPanelProps {
   onTransformCanvas: (mode: CanvasTransformMode) => void;
   onResizeTexture: (targetWidth: number) => void;
   onImportImage: (file: File, mode: ImageImportMode) => void;
+  onOpenImageAdjust: () => void;
   onResetTexture: () => void;
 }
 
@@ -119,6 +121,7 @@ export const ToolPanel = memo(function ToolPanel({
   onTransformCanvas,
   onResizeTexture,
   onImportImage,
+  onOpenImageAdjust,
   onResetTexture,
 }: ToolPanelProps) {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -307,6 +310,20 @@ export const ToolPanel = memo(function ToolPanel({
             <span>90°</span>
           </button>
         </div>
+
+        <button
+          type="button"
+          disabled={!selectedPath}
+          onClick={onOpenImageAdjust}
+          title="밝기 · 대비 · 채도 · 색조 · 위치 · 확대/회전 조정"
+          className="mc-button mt-1.5 flex w-full items-center justify-center gap-1.5 bg-[#222730] py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-[#2c3340] disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#22c55e]"
+        >
+          <SlidersHorizontal
+            className="h-3.5 w-3.5 text-emerald-400"
+            aria-hidden="true"
+          />
+          <span>이미지 조정 (색감 · 위치 · 크기)</span>
+        </button>
 
         {/* Resolution Presets (Nearest-Neighbor Crisp Upscale / Downscale) */}
         <div className="mt-2.5">
