@@ -3,14 +3,25 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import {
   Box,
+  Check,
   Grid3X3,
   ImageIcon,
   Maximize2,
+  Move,
+  RotateCcw,
+  RotateCw,
   Square,
+  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import type { CanvasViewMode, EditorTool, NetFaceSlot } from "@/types/editor";
+import {
+  DEFAULT_IMAGE_ADJUSTMENTS,
+  type CanvasViewMode,
+  type EditorTool,
+  type ImageAdjustments,
+  type NetFaceSlot,
+} from "@/types/editor";
 
 interface PixelCanvasAreaProps {
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
@@ -25,9 +36,13 @@ interface PixelCanvasAreaProps {
   showGrid: boolean;
   isLoadingTexture: boolean;
   canvasSize: { width: number; height: number };
+  freeTransform?: ImageAdjustments | null;
   onViewModeChange: (mode: CanvasViewMode) => void;
   onZoomChange: (nextZoom: number) => void;
   onToggleGrid: () => void;
+  onFreeTransformChange?: (next: ImageAdjustments) => void;
+  onApplyFreeTransform?: () => void;
+  onCancelFreeTransform?: () => void;
   onPointerDown: (event: React.PointerEvent<HTMLCanvasElement>) => void;
   onPointerMove: (event: React.PointerEvent<HTMLCanvasElement>) => void;
   onPointerUp: () => void;
@@ -59,9 +74,13 @@ export function PixelCanvasArea({
   showGrid,
   isLoadingTexture,
   canvasSize,
+  freeTransform = null,
   onViewModeChange,
   onZoomChange,
   onToggleGrid,
+  onFreeTransformChange,
+  onApplyFreeTransform,
+  onCancelFreeTransform,
   onPointerDown,
   onPointerMove,
   onPointerUp,
@@ -71,6 +90,17 @@ export function PixelCanvasArea({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const zoomRef = useRef(zoom);
   const onZoomChangeRef = useRef(onZoomChange);
+  const transformDragRef = useRef<{
+    mode: "move" | "scale" | "rotate";
+    startX: number;
+    startY: number;
+    centerX: number;
+    centerY: number;
+    startRadius: number;
+    targetWidth: number;
+    targetHeight: number;
+    origin: ImageAdjustments;
+  } | null>(null);
 
   const pendingDeltaYRef = useRef(0);
   const pendingClientPosRef = useRef<{ x: number; y: number } | null>(null);
@@ -239,6 +269,144 @@ export function PixelCanvasArea({
   const displayWidth = canvasSize.width * zoom;
   const displayHeight = canvasSize.height * zoom;
 
+  const isFreeTransformActive = Boolean(freeTransform && selectedPath);
+
+  useEffect(() => {
+    if (!isFreeTransformActive) return;
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCancelFreeTransform?.();
+      } else if (event.key === "Enter") {
+        const target = event.target as HTMLElement | null;
+        if (target && target.tagName === "BUTTON") return;
+        event.preventDefault();
+        onApplyFreeTransform?.();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isFreeTransformActive, onApplyFreeTransform, onCancelFreeTransform]);
+
+  const transformBox = (() => {
+    if (!freeTransform || !selectedPath) return null;
+    if (viewMode === "net") {
+      const activeSlot = netSlots.find((s) => s.path === selectedPath);
+      if (!activeSlot) return null;
+      return {
+        left: activeSlot.col * netFaceSize.width * zoom,
+        top: activeSlot.row * netFaceSize.height * zoom,
+        width: Math.max(16, netFaceSize.width * zoom),
+        height: Math.max(16, netFaceSize.height * zoom),
+      };
+    }
+    return {
+      left: 0,
+      top: 0,
+      width: Math.max(16, displayWidth),
+      height: Math.max(16, displayHeight),
+    };
+  })();
+
+  const startTransformDrag = (
+    mode: "move" | "scale" | "rotate",
+    event: React.PointerEvent<HTMLElement>
+  ) => {
+    if (!freeTransform || !transformBox || !stageRef.current) return;
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+
+    const stageRect = stageRef.current.getBoundingClientRect();
+    const centerX =
+      stageRect.left +
+      transformBox.left +
+      transformBox.width / 2 +
+      (freeTransform.offsetX / 100) * transformBox.width;
+    const centerY =
+      stageRect.top +
+      transformBox.top +
+      transformBox.height / 2 +
+      (freeTransform.offsetY / 100) * transformBox.height;
+
+    transformDragRef.current = {
+      mode,
+      startX: event.clientX,
+      startY: event.clientY,
+      centerX,
+      centerY,
+      startRadius: Math.max(
+        12,
+        Math.hypot(event.clientX - centerX, event.clientY - centerY)
+      ),
+      targetWidth: transformBox.width,
+      targetHeight: transformBox.height,
+      origin: { ...freeTransform },
+    };
+  };
+
+  const handleTransformDragMove = (event: React.PointerEvent<HTMLElement>) => {
+    const drag = transformDragRef.current;
+    if (!drag || !onFreeTransformChange) return;
+    event.stopPropagation();
+
+    if (drag.mode === "move") {
+      const dxPct = Math.round(
+        ((event.clientX - drag.startX) / drag.targetWidth) * 100
+      );
+      const dyPct = Math.round(
+        ((event.clientY - drag.startY) / drag.targetHeight) * 100
+      );
+      onFreeTransformChange({
+        ...drag.origin,
+        offsetX: Math.max(-100, Math.min(100, drag.origin.offsetX + dxPct)),
+        offsetY: Math.max(-100, Math.min(100, drag.origin.offsetY + dyPct)),
+      });
+      return;
+    }
+
+    if (drag.mode === "scale") {
+      const dist = Math.hypot(
+        event.clientX - drag.centerX,
+        event.clientY - drag.centerY
+      );
+      const rawScale = drag.origin.scale * (dist / drag.startRadius);
+      const clampedScale = Math.max(
+        0.25,
+        Math.min(4, Math.round(rawScale * 100) / 100)
+      );
+      onFreeTransformChange({
+        ...drag.origin,
+        scale: clampedScale,
+      });
+      return;
+    }
+
+    let deg =
+      (Math.atan2(event.clientY - drag.centerY, event.clientX - drag.centerX) *
+        180) /
+        Math.PI +
+      90;
+    while (deg > 180) deg -= 360;
+    while (deg < -180) deg += 360;
+    if (event.shiftKey) {
+      deg = Math.round(deg / 15) * 15;
+    } else {
+      deg = Math.round(deg);
+    }
+    onFreeTransformChange({
+      ...drag.origin,
+      rotation: Math.max(-180, Math.min(180, deg)),
+    });
+  };
+
+  const endTransformDrag = () => {
+    transformDragRef.current = null;
+  };
+
   return (
     <main className="flex flex-1 min-w-0 flex-col bg-[#0f1115]">
       {/* Canvas Sub-Toolbar */}
@@ -359,18 +527,19 @@ export function PixelCanvasArea({
       <div ref={viewportRef} className="relative flex flex-1 overflow-auto p-8">
         {selectedPath ? (
           <div className="m-auto flex flex-col items-center gap-3">
-            <div
-              ref={stageRef}
-              className={`relative overflow-hidden shadow-2xl alpha-checkerboard ${
-                viewMode === "net"
-                  ? "border border-[#262b34]"
-                  : "border-2 border-[#4b5563]"
-              }`}
-              style={{
-                width: `${displayWidth}px`,
-                height: `${displayHeight}px`,
-              }}
-            >
+            <div className="relative">
+              <div
+                ref={stageRef}
+                className={`relative overflow-hidden shadow-2xl alpha-checkerboard ${
+                  viewMode === "net"
+                    ? "border border-[#262b34]"
+                    : "border-2 border-[#4b5563]"
+                }`}
+                style={{
+                  width: `${displayWidth}px`,
+                  height: `${displayHeight}px`,
+                }}
+              >
               <canvas
                 ref={canvasRef}
                 aria-label={`${selectedPath} 픽셀 편집 캔버스`}
@@ -470,6 +639,82 @@ export function PixelCanvasArea({
               )}
             </div>
 
+              {/* PPT-style Free Transform Handles Overlay (positioned outside stage overflow-hidden) */}
+              {freeTransform && transformBox && (
+                <div
+                  aria-label="이미지 위치·크기·회전 핸들"
+                  onPointerDown={(event) => startTransformDrag("move", event)}
+                  onPointerMove={handleTransformDragMove}
+                  onPointerUp={endTransformDrag}
+                  onPointerCancel={endTransformDrag}
+                  style={{
+                    left: `${
+                      transformBox.left +
+                      transformBox.width / 2 +
+                      (freeTransform.offsetX / 100) * transformBox.width
+                    }px`,
+                    top: `${
+                      transformBox.top +
+                      transformBox.height / 2 +
+                      (freeTransform.offsetY / 100) * transformBox.height
+                    }px`,
+                    width: `${Math.max(16, transformBox.width * freeTransform.scale)}px`,
+                    height: `${Math.max(16, transformBox.height * freeTransform.scale)}px`,
+                    transform: `translate(-50%, -50%) rotate(${freeTransform.rotation}deg)`,
+                    touchAction: "none",
+                  }}
+                  className="absolute z-20 cursor-move border-2 border-dashed border-[#22c55e] bg-[#22c55e]/5 select-none"
+                >
+                  {/* Top Rotation Stem + Handle */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -top-7 left-1/2 h-7 w-0.5 -translate-x-1/2 bg-[#22c55e]"
+                  />
+                  <button
+                    type="button"
+                    aria-label="회전 핸들 (드래그하여 회전, Shift로 15도 스냅)"
+                    title="드래그하여 회전 (Shift: 15° 스냅)"
+                    onPointerDown={(event) => startTransformDrag("rotate", event)}
+                    onPointerMove={handleTransformDragMove}
+                    onPointerUp={endTransformDrag}
+                    onPointerCancel={endTransformDrag}
+                    className="absolute -top-9 left-1/2 flex h-5 w-5 -translate-x-1/2 cursor-grab items-center justify-center rounded-full border-2 border-[#0f1115] bg-[#22c55e] text-slate-950 shadow active:cursor-grabbing"
+                  >
+                    <RotateCw className="h-3 w-3" aria-hidden="true" />
+                  </button>
+
+                  {/* 4 Corner Scale Handles + 4 Edge Handles */}
+                  {(
+                    [
+                      { pos: "-top-1.5 -left-1.5 cursor-nwse-resize", label: "좌상단 크기 핸들" },
+                      { pos: "-top-1.5 -right-1.5 cursor-nesw-resize", label: "우상단 크기 핸들" },
+                      { pos: "-bottom-1.5 -left-1.5 cursor-nesw-resize", label: "좌하단 크기 핸들" },
+                      { pos: "-bottom-1.5 -right-1.5 cursor-nwse-resize", label: "우하단 크기 핸들" },
+                      { pos: "-top-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize", label: "상단 크기 핸들" },
+                      { pos: "-bottom-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize", label: "하단 크기 핸들" },
+                      { pos: "top-1/2 -left-1.5 -translate-y-1/2 cursor-ew-resize", label: "좌측 크기 핸들" },
+                      { pos: "top-1/2 -right-1.5 -translate-y-1/2 cursor-ew-resize", label: "우측 크기 핸들" },
+                    ] as const
+                  ).map((handle) => (
+                    <span
+                      key={handle.label}
+                      role="slider"
+                      aria-label={handle.label}
+                      aria-valuemin={25}
+                      aria-valuemax={400}
+                      aria-valuenow={Math.round(freeTransform.scale * 100)}
+                      tabIndex={-1}
+                      onPointerDown={(event) => startTransformDrag("scale", event)}
+                      onPointerMove={handleTransformDragMove}
+                      onPointerUp={endTransformDrag}
+                      onPointerCancel={endTransformDrag}
+                      className={`absolute h-3 w-3 border border-[#0f1115] bg-white shadow ${handle.pos}`}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+
             <p className="font-mono text-[11px] text-slate-400 text-center">
               단축키: <kbd className="text-slate-200">B</kbd> 펜 ·{" "}
               <kbd className="text-slate-200">E</kbd> 지우개 ·{" "}
@@ -495,6 +740,192 @@ export function PixelCanvasArea({
           </div>
         )}
       </div>
+
+      {/* Main-Canvas PPT Transform Slider Bar */}
+      {freeTransform && onFreeTransformChange && (
+        <section
+          aria-label="메인 캔버스 이미지 위치 · 크기 · 회전 조정"
+          className="shrink-0 border-t-2 border-[#22c55e]/60 bg-[#14171d] px-4 py-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-emerald-300">
+              <Move className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>위치 · 크기 · 회전 (PPT 자유 변형)</span>
+              <span className="hidden xl:inline font-normal text-[11px] text-slate-400">
+                · 캔버스 핸들 드래그 / Enter 적용 / Esc 취소
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-200 select-none">
+                <input
+                  type="checkbox"
+                  checked={freeTransform.smooth}
+                  onChange={(event) =>
+                    onFreeTransformChange({
+                      ...freeTransform,
+                      smooth: event.target.checked,
+                    })
+                  }
+                  className="h-3.5 w-3.5 accent-[#22c55e] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#22c55e]"
+                />
+                <span>부드럽게</span>
+              </label>
+
+              <button
+                type="button"
+                onClick={() =>
+                  onFreeTransformChange({
+                    ...freeTransform,
+                    ...DEFAULT_IMAGE_ADJUSTMENTS,
+                    brightness: freeTransform.brightness,
+                    contrast: freeTransform.contrast,
+                    saturation: freeTransform.saturation,
+                    hue: freeTransform.hue,
+                  })
+                }
+                className="mc-button flex items-center gap-1 bg-[#222730] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-[#2c3340]"
+              >
+                <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                <span>중앙 맞춤</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onCancelFreeTransform}
+                className="mc-button flex items-center gap-1 bg-[#222730] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-[#2c3340]"
+              >
+                <X className="h-3 w-3" aria-hidden="true" />
+                <span>취소</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onApplyFreeTransform}
+                className="mc-button flex items-center gap-1 border-[#22c55e] bg-[#16a34a] px-3 py-1 text-[11px] font-bold text-white hover:bg-[#22c55e]"
+              >
+                <Check className="h-3 w-3" aria-hidden="true" />
+                <span>적용</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-x-4 gap-y-2 lg:grid-cols-4">
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between text-[11px]">
+                <label htmlFor="main-ft-scale" className="font-semibold text-slate-300">
+                  크기
+                </label>
+                <span className="font-mono text-slate-200">
+                  {Math.round(freeTransform.scale * 100)}%
+                </span>
+              </div>
+              <input
+                id="main-ft-scale"
+                type="range"
+                min={25}
+                max={400}
+                value={Math.round(freeTransform.scale * 100)}
+                aria-valuetext={`${Math.round(freeTransform.scale * 100)}%`}
+                onChange={(event) =>
+                  onFreeTransformChange({
+                    ...freeTransform,
+                    scale: Number(event.target.value) / 100,
+                  })
+                }
+                className="h-2 w-full cursor-pointer accent-[#22c55e] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#22c55e]"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between text-[11px]">
+                <label htmlFor="main-ft-x" className="font-semibold text-slate-300">
+                  가로 위치
+                </label>
+                <span className="font-mono text-slate-200">
+                  {freeTransform.offsetX > 0
+                    ? `+${freeTransform.offsetX}`
+                    : freeTransform.offsetX}
+                  %
+                </span>
+              </div>
+              <input
+                id="main-ft-x"
+                type="range"
+                min={-100}
+                max={100}
+                value={freeTransform.offsetX}
+                aria-valuetext={`${freeTransform.offsetX}%`}
+                onChange={(event) =>
+                  onFreeTransformChange({
+                    ...freeTransform,
+                    offsetX: Number(event.target.value),
+                  })
+                }
+                className="h-2 w-full cursor-pointer accent-[#22c55e] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#22c55e]"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between text-[11px]">
+                <label htmlFor="main-ft-y" className="font-semibold text-slate-300">
+                  세로 위치
+                </label>
+                <span className="font-mono text-slate-200">
+                  {freeTransform.offsetY > 0
+                    ? `+${freeTransform.offsetY}`
+                    : freeTransform.offsetY}
+                  %
+                </span>
+              </div>
+              <input
+                id="main-ft-y"
+                type="range"
+                min={-100}
+                max={100}
+                value={freeTransform.offsetY}
+                aria-valuetext={`${freeTransform.offsetY}%`}
+                onChange={(event) =>
+                  onFreeTransformChange({
+                    ...freeTransform,
+                    offsetY: Number(event.target.value),
+                  })
+                }
+                className="h-2 w-full cursor-pointer accent-[#22c55e] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#22c55e]"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between text-[11px]">
+                <label htmlFor="main-ft-rot" className="font-semibold text-slate-300">
+                  회전
+                </label>
+                <span className="font-mono text-slate-200">
+                  {freeTransform.rotation > 0
+                    ? `+${freeTransform.rotation}`
+                    : freeTransform.rotation}
+                  °
+                </span>
+              </div>
+              <input
+                id="main-ft-rot"
+                type="range"
+                min={-180}
+                max={180}
+                value={freeTransform.rotation}
+                aria-valuetext={`${freeTransform.rotation}°`}
+                onChange={(event) =>
+                  onFreeTransformChange({
+                    ...freeTransform,
+                    rotation: Number(event.target.value),
+                  })
+                }
+                className="h-2 w-full cursor-pointer accent-[#22c55e] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#22c55e]"
+              />
+            </div>
+          </div>
+        </section>
+      )}
     </main>
   );
 }

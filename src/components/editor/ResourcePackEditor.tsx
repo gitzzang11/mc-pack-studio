@@ -374,6 +374,7 @@ export function ResourcePackEditor() {
     canUndo,
     canRedo,
     livePreviewUrl,
+    freeTransform,
     undo,
     redo,
     applyTransform,
@@ -381,6 +382,10 @@ export function ResourcePackEditor() {
     importImageToCanvas,
     captureAdjustmentSource,
     applyImageAdjustments,
+    startFreeTransform,
+    updateFreeTransform,
+    applyFreeTransform,
+    cancelFreeTransform,
     resetCurrentTexture,
     handlePointerDown,
     handlePointerMove,
@@ -693,9 +698,15 @@ export function ResourcePackEditor() {
           showGrid={showGrid}
           isLoadingTexture={isLoadingTexture}
           canvasSize={canvasSize}
+          freeTransform={freeTransform}
           onViewModeChange={setPreferredBlockView}
           onZoomChange={handleZoomChange}
           onToggleGrid={handleToggleGrid}
+          onFreeTransformChange={updateFreeTransform}
+          onApplyFreeTransform={() => {
+            void applyFreeTransform();
+          }}
+          onCancelFreeTransform={cancelFreeTransform}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -716,6 +727,7 @@ export function ResourcePackEditor() {
           zipInstance={zipInstance}
           modifiedTextures={modifiedTextures}
           isSelectedModified={selectedPath ? modifiedPaths.has(selectedPath) : false}
+          isFreeTransformActive={Boolean(freeTransform)}
           onSelectTool={setActiveTool}
           onSelectBrushSize={setBrushSize}
           onPreviewColor={setActiveColor}
@@ -729,11 +741,13 @@ export function ResourcePackEditor() {
             void importImageToCanvas(file, mode);
           }}
           onOpenImageAdjust={() => {
+            cancelFreeTransform();
             const snapshot = captureAdjustmentSource();
             if (snapshot) {
               setAdjustSource(snapshot);
             }
           }}
+          onToggleFreeTransform={startFreeTransform}
           onResetTexture={handleResetTextureClick}
         />
       </div>

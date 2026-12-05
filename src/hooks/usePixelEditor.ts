@@ -14,14 +14,15 @@ import {
   rgbaToHex,
   transformCanvasPixels,
 } from "@/lib/pixel-utils";
-import type {
-  CanvasTransformMode,
-  CanvasViewMode,
-  CursorPosition,
-  EditorTool,
-  ImageAdjustments,
-  ImageImportMode,
-  NetFaceSlot,
+import {
+  DEFAULT_IMAGE_ADJUSTMENTS,
+  type CanvasTransformMode,
+  type CanvasViewMode,
+  type CursorPosition,
+  type EditorTool,
+  type ImageAdjustments,
+  type ImageImportMode,
+  type NetFaceSlot,
 } from "@/types/editor";
 
 const MAX_HISTORY_STEPS = 50;
@@ -128,6 +129,9 @@ export function usePixelEditor({
   const isDrawingRef = useRef(false);
   const lastPixelRef = useRef<CursorPosition | null>(null);
   const hasDrawnRef = useRef(false);
+  const freeTransformSourceRef = useRef<HTMLCanvasElement | null>(null);
+  const freeTransformStateRef = useRef<ImageAdjustments | null>(null);
+  const previewSyncTimerRef = useRef<number | null>(null);
 
   const [canvasSize, setCanvasSize] = useState({ width: 16, height: 16 });
   const [netFaceSize, setNetFaceSize] = useState({ width: 16, height: 16 });
@@ -136,6 +140,24 @@ export function usePixelEditor({
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [livePreviewUrl, setLivePreviewUrl] = useState<string | null>(null);
+  const [freeTransformState, setFreeTransformState] = useState<{
+    contextKey: string;
+    adjustments: ImageAdjustments;
+  } | null>(null);
+
+  const currentContextKey = `${selectedPath ?? ""}::${viewMode}`;
+  const freeTransform =
+    freeTransformState && freeTransformState.contextKey === currentContextKey
+      ? freeTransformState.adjustments
+      : null;
+
+  useEffect(() => {
+    freeTransformStateRef.current = freeTransform;
+  }, [freeTransform]);
+
+  useEffect(() => {
+    freeTransformSourceRef.current = null;
+  }, [selectedPath, viewMode, zipInstance]);
 
   // 새 리소스팩이 로드될 때만 히스토리 초기화
   useEffect(() => {
@@ -671,6 +693,7 @@ export function usePixelEditor({
       if (
         event.button !== 0 ||
         isLoadingTexture ||
+        freeTransformStateRef.current !== null ||
         activeTool === "image_import" ||
         activeTool === "image_add"
       ) {
@@ -1366,6 +1389,156 @@ export function usePixelEditor({
     ]
   );
 
+  const renderFreeTransformPreview = useCallback(
+    (source: HTMLCanvasElement, adjustments: ImageAdjustments) => {
+      if (!selectedPath) return;
+
+      if (viewMode === "net") {
+        const buf = netBuffersRef.current.get(selectedPath);
+        if (!buf) return;
+        const faceH =
+          buf.height >= buf.width * 2 && buf.height % buf.width === 0
+            ? buf.width
+            : buf.height;
+        const temp = document.createElement("canvas");
+        temp.width = buf.width;
+        temp.height = faceH;
+        renderAdjustedImageToCanvas(source, temp, adjustments);
+
+        const bCtx = buf.getContext("2d", { willReadFrequently: true });
+        if (!bCtx) return;
+        bCtx.imageSmoothingEnabled = false;
+        bCtx.clearRect(0, 0, buf.width, faceH);
+        bCtx.drawImage(temp, 0, 0);
+        blitAllSlotsToNetCanvas(selectedPath);
+      } else {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        renderAdjustedImageToCanvas(source, canvas, adjustments);
+      }
+
+      if (previewSyncTimerRef.current !== null) {
+        window.clearTimeout(previewSyncTimerRef.current);
+      }
+      const isLarge = Math.max(source.width, source.height) >= 512;
+      previewSyncTimerRef.current = window.setTimeout(
+        () => {
+          previewSyncTimerRef.current = null;
+          syncLivePreview();
+        },
+        isLarge ? 70 : 16
+      );
+    },
+    [blitAllSlotsToNetCanvas, selectedPath, syncLivePreview, viewMode]
+  );
+
+  const cancelFreeTransform = useCallback(() => {
+    const source = freeTransformSourceRef.current;
+    if (previewSyncTimerRef.current !== null) {
+      window.clearTimeout(previewSyncTimerRef.current);
+      previewSyncTimerRef.current = null;
+    }
+    if (source && selectedPath) {
+      renderFreeTransformPreview(source, DEFAULT_IMAGE_ADJUSTMENTS);
+    }
+    freeTransformSourceRef.current = null;
+    setFreeTransformState(null);
+  }, [renderFreeTransformPreview, selectedPath]);
+
+  const startFreeTransform = useCallback(() => {
+    if (!selectedPath || isLoadingTexture) return;
+    if (freeTransformStateRef.current) {
+      cancelFreeTransform();
+      return;
+    }
+
+    const source = captureAdjustmentSource();
+    if (!source) return;
+
+    if (viewMode === "net") {
+      captureNetBeforeSnapshots();
+    }
+    freeTransformSourceRef.current = source;
+    setFreeTransformState({
+      contextKey: `${selectedPath}::${viewMode}`,
+      adjustments: { ...DEFAULT_IMAGE_ADJUSTMENTS },
+    });
+  }, [
+    cancelFreeTransform,
+    captureAdjustmentSource,
+    captureNetBeforeSnapshots,
+    isLoadingTexture,
+    selectedPath,
+    viewMode,
+  ]);
+
+  const updateFreeTransform = useCallback(
+    (next: ImageAdjustments) => {
+      const source = freeTransformSourceRef.current;
+      if (!source || !selectedPath) return;
+      setFreeTransformState({
+        contextKey: `${selectedPath}::${viewMode}`,
+        adjustments: next,
+      });
+      renderFreeTransformPreview(source, next);
+    },
+    [renderFreeTransformPreview, selectedPath, viewMode]
+  );
+
+  const applyFreeTransform = useCallback(async () => {
+    const source = freeTransformSourceRef.current;
+    const current = freeTransformStateRef.current;
+    if (!source || !current || !selectedPath || isLoadingTexture) return;
+
+    if (previewSyncTimerRef.current !== null) {
+      window.clearTimeout(previewSyncTimerRef.current);
+      previewSyncTimerRef.current = null;
+    }
+
+    if (viewMode === "net") {
+      const buf = netBuffersRef.current.get(selectedPath);
+      if (!buf) return;
+      const faceH =
+        buf.height >= buf.width * 2 && buf.height % buf.width === 0
+          ? buf.width
+          : buf.height;
+      const temp = document.createElement("canvas");
+      temp.width = buf.width;
+      temp.height = faceH;
+      renderAdjustedImageToCanvas(source, temp, current);
+
+      const bCtx = buf.getContext("2d", { willReadFrequently: true });
+      if (!bCtx) return;
+      bCtx.imageSmoothingEnabled = false;
+      bCtx.clearRect(0, 0, buf.width, faceH);
+      bCtx.drawImage(temp, 0, 0);
+
+      netTouchedPathsRef.current.add(selectedPath);
+      blitAllSlotsToNetCanvas(selectedPath);
+      freeTransformSourceRef.current = null;
+      setFreeTransformState(null);
+      await commitNetTransaction();
+      onSuccess?.("이미지 위치·크기·회전 조정이 적용되었습니다.");
+      return;
+    }
+
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    renderAdjustedImageToCanvas(source, canvas, current);
+    freeTransformSourceRef.current = null;
+    setFreeTransformState(null);
+    await commitSingleSnapshot();
+    onSuccess?.("이미지 위치·크기·회전 조정이 적용되었습니다.");
+  }, [
+    blitAllSlotsToNetCanvas,
+    commitNetTransaction,
+    commitSingleSnapshot,
+    isLoadingTexture,
+    onSuccess,
+    selectedPath,
+    viewMode,
+  ]);
+
   return {
     canvasRef,
     canvasSize,
@@ -1375,6 +1548,7 @@ export function usePixelEditor({
     canUndo,
     canRedo,
     livePreviewUrl,
+    freeTransform,
     undo,
     redo,
     applyTransform,
@@ -1382,6 +1556,10 @@ export function usePixelEditor({
     importImageToCanvas,
     captureAdjustmentSource,
     applyImageAdjustments,
+    startFreeTransform,
+    updateFreeTransform,
+    applyFreeTransform,
+    cancelFreeTransform,
     resetCurrentTexture,
     handlePointerDown,
     handlePointerMove,
