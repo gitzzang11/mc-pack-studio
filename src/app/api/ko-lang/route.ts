@@ -3,6 +3,8 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
 
+export const maxDuration = 30;
+
 const koLangCache = new Map<string, Record<string, string>>();
 
 interface AssetIndexJson {

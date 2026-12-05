@@ -1,8 +1,11 @@
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import JSZip from "jszip";
 import { NextRequest, NextResponse } from "next/server";
+
+export const maxDuration = 60;
 
 const memoryPackCache = new Map<string, Uint8Array>();
 
@@ -181,7 +184,7 @@ async function getOrCreateVanillaPack(requestedVersion?: string): Promise<{
       : localVersions[0] ?? requestedVersion ?? "1.21.4";
 
   const cacheKey = `v2-${targetVersion}`;
-  const cacheDir = path.join(process.cwd(), ".next", "cache", "vanilla-packs");
+  const cacheDir = path.join(os.tmpdir(), "craftpixel-vanilla-packs");
   const diskCachePath = path.join(cacheDir, `${cacheKey}.zip`);
 
   const memCached = memoryPackCache.get(cacheKey);
