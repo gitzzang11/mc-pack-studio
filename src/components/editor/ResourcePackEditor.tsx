@@ -698,6 +698,7 @@ export function ResourcePackEditor() {
           modifiedTextures={modifiedTextures}
           isSelectedModified={selectedPath ? modifiedPaths.has(selectedPath) : false}
           onSelectTool={setActiveTool}
+          onPreviewColor={setActiveColor}
           onSelectColor={recordRecentColor}
           onTransformCanvas={handleTransformCanvas}
           onResetTexture={handleResetTextureClick}

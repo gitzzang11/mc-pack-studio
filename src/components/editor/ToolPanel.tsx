@@ -1,6 +1,6 @@
 "use client";
 
-import { memo } from "react";
+import { memo, useMemo } from "react";
 import type JSZip from "jszip";
 import {
   Eraser,
@@ -12,8 +12,9 @@ import {
   RotateCcw,
   RotateCw,
 } from "lucide-react";
+import { ColorWheelPicker } from "@/components/editor/ColorWheelPicker";
 import { LivePreviewPanel } from "@/components/editor/LivePreviewPanel";
-import { MINECRAFT_PALETTE } from "@/lib/pixel-utils";
+import { generateSimilarColors, MINECRAFT_PALETTE } from "@/lib/pixel-utils";
 import type { CanvasTransformMode, EditorTool } from "@/types/editor";
 
 interface ToolPanelProps {
@@ -27,6 +28,7 @@ interface ToolPanelProps {
   modifiedTextures: Map<string, Blob>;
   isSelectedModified: boolean;
   onSelectTool: (tool: EditorTool) => void;
+  onPreviewColor: (hex: string) => void;
   onSelectColor: (hex: string) => void;
   onTransformCanvas: (mode: CanvasTransformMode) => void;
   onResetTexture: () => void;
@@ -80,10 +82,16 @@ export const ToolPanel = memo(function ToolPanel({
   modifiedTextures,
   isSelectedModified,
   onSelectTool,
+  onPreviewColor,
   onSelectColor,
   onTransformCanvas,
   onResetTexture,
 }: ToolPanelProps) {
+  const similarColors = useMemo(
+    () => generateSimilarColors(activeColor, 8),
+    [activeColor]
+  );
+
   return (
     <aside
       aria-label="실시간 미리보기 및 픽셀 에디팅 도구"
@@ -196,33 +204,27 @@ export const ToolPanel = memo(function ToolPanel({
         </div>
       </section>
 
-      {/* Active Color & Native Picker */}
+      {/* Color Wheel, Active Color & Similar Shades */}
       <section aria-labelledby="color-heading" className="border-t border-[#333a45] pt-3">
         <h2
           id="color-heading"
           className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-400"
         >
-          선택된 색상
+          색상 원판 & 선택된 색상
         </h2>
 
-        <div className="mc-panel flex items-center gap-3 p-2">
-          <label
-            htmlFor="primary-color-picker"
-            className="relative h-9 w-9 shrink-0 cursor-pointer border-2 border-[#4b5563]"
-            title="색상 선택기 열기"
-          >
-            <span
-              className="block h-full w-full color-critical"
-              style={{ backgroundColor: activeColor }}
-            />
-            <input
-              id="primary-color-picker"
-              type="color"
-              value={activeColor}
-              onChange={(event) => onSelectColor(event.target.value)}
-              className="sr-only"
-            />
-          </label>
+        <ColorWheelPicker
+          color={activeColor}
+          onPreviewColor={onPreviewColor}
+          onCommitColor={onSelectColor}
+        />
+
+        <div className="mc-panel mt-2 flex items-center gap-3 p-2">
+          <div
+            className="h-8 w-8 shrink-0 border-2 border-[#4b5563] color-critical"
+            style={{ backgroundColor: activeColor }}
+            title={`현재 색상: ${activeColor.toUpperCase()}`}
+          />
 
           <div className="min-w-0 flex-1">
             <label htmlFor="hex-color-input" className="block text-[10px] text-slate-400">
@@ -244,8 +246,33 @@ export const ToolPanel = memo(function ToolPanel({
           </div>
         </div>
 
+        {/* 8 Similar Colors (Shades & Tints) */}
+        <div className="mt-2.5">
+          <div className="mb-1 flex items-center justify-between">
+            <span className="text-[10px] font-medium text-slate-300">
+              비슷한 색상 (명암·톤 8종)
+            </span>
+            <span className="font-mono text-[9px] text-slate-500">
+              어둡게 → 밝게
+            </span>
+          </div>
+          <div className="grid grid-cols-8 gap-1">
+            {similarColors.map((hex) => (
+              <button
+                key={hex}
+                type="button"
+                title={hex.toUpperCase()}
+                aria-label={`비슷한 색상 ${hex} 선택`}
+                onClick={() => onSelectColor(hex)}
+                className="h-6 border border-[#333a45] transition-transform hover:scale-105 hover:border-white focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#22c55e] color-critical"
+                style={{ backgroundColor: hex }}
+              />
+            ))}
+          </div>
+        </div>
+
         {recentColors.length > 0 && (
-          <div className="mt-2">
+          <div className="mt-2.5">
             <span className="mb-1 block text-[10px] text-slate-400">
               최근 사용 색상
             </span>
@@ -254,6 +281,7 @@ export const ToolPanel = memo(function ToolPanel({
                 <button
                   key={hex}
                   type="button"
+                  title={hex.toUpperCase()}
                   aria-label={`최근 색상 ${hex}`}
                   onClick={() => onSelectColor(hex)}
                   className="h-5 border border-[#333a45] hover:border-white color-critical"

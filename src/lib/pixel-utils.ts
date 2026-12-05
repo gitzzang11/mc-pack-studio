@@ -41,6 +41,139 @@ export function hexToRgba(hex: string): [number, number, number, number] {
   ];
 }
 
+export function rgbToHsv(
+  r: number,
+  g: number,
+  b: number
+): { h: number; s: number; v: number } {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const delta = max - min;
+
+  let h = 0;
+  if (delta > 0) {
+    if (max === rn) {
+      h = 60 * (((gn - bn) / delta) % 6);
+    } else if (max === gn) {
+      h = 60 * ((bn - rn) / delta + 2);
+    } else {
+      h = 60 * ((rn - gn) / delta + 4);
+    }
+  }
+  if (h < 0) h += 360;
+
+  const s = max === 0 ? 0 : delta / max;
+  const v = max;
+  return { h, s, v };
+}
+
+export function hsvToRgb(
+  h: number,
+  s: number,
+  v: number
+): [number, number, number] {
+  const hue = ((h % 360) + 360) % 360;
+  const sat = Math.max(0, Math.min(1, s));
+  const val = Math.max(0, Math.min(1, v));
+
+  const c = val * sat;
+  const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+  const m = val - c;
+
+  let rp = 0;
+  let gp = 0;
+  let bp = 0;
+
+  if (hue < 60) {
+    rp = c;
+    gp = x;
+  } else if (hue < 120) {
+    rp = x;
+    gp = c;
+  } else if (hue < 180) {
+    gp = c;
+    bp = x;
+  } else if (hue < 240) {
+    gp = x;
+    bp = c;
+  } else if (hue < 300) {
+    rp = x;
+    bp = c;
+  } else {
+    rp = c;
+    bp = x;
+  }
+
+  return [
+    Math.round((rp + m) * 255),
+    Math.round((gp + m) * 255),
+    Math.round((bp + m) * 255),
+  ];
+}
+
+export function hsvToHex(h: number, s: number, v: number): string {
+  const [r, g, b] = hsvToRgb(h, s, v);
+  return rgbaToHex(r, g, b);
+}
+
+/**
+ * 선택된 색상을 기준으로 픽셀 아트 명암(어두운 음영 ~ 밝은 하이라이트 + 미세 색조 이동)에
+ * 활용하기 좋은 비슷한 색상 8개를 생성합니다.
+ */
+export function generateSimilarColors(hex: string, count = 8): string[] {
+  const [r, g, b] = hexToRgba(hex);
+  const { h, s, v } = rgbToHsv(r, g, b);
+  const normalizedBase = rgbaToHex(r, g, b).toLowerCase();
+
+  const result: string[] = [];
+  const seen = new Set<string>([normalizedBase]);
+
+  // 극단적인 검정/흰색 근처에서도 8개의 유효한 명암 팔레트가 나오도록 기준 v 보정
+  const centerV = v < 0.14 ? 0.42 : v > 0.94 ? 0.62 : v;
+  const isNeutral = s < 0.06;
+
+  // 어두운 4단계 + 밝은 4단계 (총 8개)
+  const steps = [-0.34, -0.24, -0.15, -0.07, 0.07, 0.15, 0.24, 0.34];
+
+  for (const deltaV of steps) {
+    const nextV = Math.max(0.06, Math.min(0.98, centerV + deltaV));
+    const nextS = isNeutral
+      ? s
+      : deltaV < 0
+        ? Math.min(1, s + Math.abs(deltaV) * 0.22)
+        : Math.max(0.08, s - deltaV * 0.45);
+    const hueShift = isNeutral ? 0 : deltaV * 24;
+    const candidate = hsvToHex(h + hueShift, nextS, nextV).toLowerCase();
+
+    if (!seen.has(candidate)) {
+      seen.add(candidate);
+      result.push(candidate);
+    }
+  }
+
+  // 만약 클램핑 등으로 8개 미만이면 인접 색조/명도로 채워 항상 8개 보장
+  let padStep = 1;
+  while (result.length < count && padStep <= 24) {
+    const altV = Math.max(
+      0.06,
+      Math.min(0.98, centerV + (padStep % 2 === 0 ? 0.04 : -0.04) * padStep)
+    );
+    const altH = isNeutral ? h : h + (padStep % 2 === 0 ? 1 : -1) * padStep * 5;
+    const candidate = hsvToHex(altH, s, altV).toLowerCase();
+    if (!seen.has(candidate)) {
+      seen.add(candidate);
+      result.push(candidate);
+    }
+    padStep += 1;
+  }
+
+  return result.slice(0, count);
+}
+
 /**
  * 반복 큐 기반 Flood Fill (채우기 버킷)
  */
