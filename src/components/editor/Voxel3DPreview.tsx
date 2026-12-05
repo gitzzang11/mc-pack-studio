@@ -441,11 +441,12 @@ export function Voxel3DPreview({
     };
 
     const setupAndRender = async () => {
-      gl.viewport(0, 0, canvas.width, canvas.height);
-      gl.enable(gl.DEPTH_TEST);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.clearColor(0, 0, 0, 0);
+      try {
+        gl.viewport(0, 0, canvas.width, canvas.height);
+        gl.enable(gl.DEPTH_TEST);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.clearColor(0, 0, 0, 0);
 
       if (kind === "item") {
         onModelResolvedRef.current?.({
@@ -543,11 +544,14 @@ export function Voxel3DPreview({
       );
       if (cancelled) return;
 
-      onModelResolvedRef.current?.({
-        modelName: resolved.modelName,
-        hasBiomeTint: resolved.hasBiomeTint,
-      });
-      setupTexturedQuads(resolved.quads, resolved.textures, 2.65);
+        onModelResolvedRef.current?.({
+          modelName: resolved.modelName,
+          hasBiomeTint: resolved.hasBiomeTint,
+        });
+        setupTexturedQuads(resolved.quads, resolved.textures, 2.65);
+      } catch {
+        // 텍스처 전환 중 일시적 이미지 디코딩 취소 시 무시
+      }
     };
 
     void setupAndRender();

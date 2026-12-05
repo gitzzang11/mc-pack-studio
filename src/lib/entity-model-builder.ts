@@ -679,13 +679,21 @@ export async function buildEntityModel(
   const rawH = img.naturalHeight || 64;
   const lower = selectedPath.toLowerCase();
 
-  // 고해상도 리소스팩(128x64, 256x128, 256x256 등)에서도 기준 UV 좌표계(64x32 / 64x64 / 128x128)를 유지
-  const texW = /\/iron_golem\//.test(lower) ? 128 : 64;
-  const texH = /\/iron_golem\//.test(lower)
+  // 고해상도 리소스팩(128x64, 256x128, 256x256 등)에서도 기준 UV 좌표계(32x32 / 48x32 / 64x32 / 64x64 / 128x128)를 유지
+  const texW = /\/iron_golem\/|\/warden\//.test(lower)
     ? 128
-    : rawH <= rawW / 2
+    : /\/fox\//.test(lower)
+      ? 48
+      : /\/allay\//.test(lower)
+        ? 32
+        : 64;
+  const texH = /\/iron_golem\/|\/warden\//.test(lower)
+    ? 128
+    : /\/allay\//.test(lower)
       ? 32
-      : 64;
+      : rawH <= rawW / 2
+        ? 32
+        : 64;
 
   let modelLabel = "엔티티";
 
@@ -842,20 +850,150 @@ export async function buildEntityModel(
       const rz = Math.round(Math.sin(angle) * r);
       addMinecraftBox(quads, { origin: [rx - 1, ry, rz - 1], size: [2, 8, 2], uv: [0, 16], texturePath: selectedPath, texW, texH }, yMid, scale);
     }
-  } else if (/\/chest\/(normal|ender|trapped|christmas)\.png$/.test(lower)) {
+  } else if (/\/chest\/(normal|ender|trapped|christmas)(_left|_right)?\.png$/.test(lower)) {
     modelLabel = "상자";
     const yMid = 7;
     const scale = 22;
     addMinecraftBox(quads, { origin: [-7, 5, -7], size: [14, 10, 14], uv: [0, 19], texturePath: selectedPath, texW, texH }, yMid, scale);
     addMinecraftBox(quads, { origin: [-7, 0, -7], size: [14, 5, 14], uv: [0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
     addMinecraftBox(quads, { origin: [-1, 3, 7], size: [2, 4, 1], uv: [0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+  } else if (/\/wolf\/(?!.*(collar|armor_crackiness))/.test(lower)) {
+    modelLabel = "늑대";
+    const yMid = 14;
+    const scale = 24;
+    addMinecraftBox(quads, { origin: [-3, 10.5, 4], size: [6, 6, 4], uv: [0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-1.5, 13.5, 8], size: [3, 3, 4], uv: [0, 10], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-3, 8.5, 5], size: [2, 2, 1], uv: [16, 14], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [1, 8.5, 5], size: [2, 2, 1], uv: [16, 14], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-4, 7, 1], size: [8, 6, 7], uv: [21, 0], pivot: [0, 14, 2], rotate: [90, 0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-3, 9, -6], size: [6, 9, 6], uv: [18, 14], pivot: [0, 14, -2], rotate: [90, 0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-2.5, 16, 2], size: [2, 8, 2], uv: [0, 18], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [0.5, 16, 2], size: [2, 8, 2], uv: [0, 18], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-2.5, 16, -6], size: [2, 8, 2], uv: [0, 18], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [0.5, 16, -6], size: [2, 8, 2], uv: [0, 18], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-1, 12, -9], size: [2, 8, 2], uv: [9, 18], pivot: [0, 12, -8], rotate: [-55, 0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+  } else if (/\/cat\/(?!.*collar)/.test(lower)) {
+    modelLabel = "고양이";
+    const yMid = 16;
+    const scale = 24;
+    addMinecraftBox(quads, { origin: [-2.5, 13, 5], size: [5, 4, 5], uv: [0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-1.5, 15, 10], size: [3, 2, 1], uv: [0, 24], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-2, 12, 6], size: [1, 1, 2], uv: [0, 10], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [1, 12, 6], size: [1, 1, 2], uv: [6, 10], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-2, 11, -3], size: [4, 16, 6], uv: [20, 0], pivot: [0, 15, 0], rotate: [90, 0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-2, 14, 3], size: [2, 10, 2], uv: [40, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [0, 14, 3], size: [2, 10, 2], uv: [40, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-2, 18, -7], size: [2, 6, 2], uv: [8, 13], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [0, 18, -7], size: [2, 6, 2], uv: [8, 13], texturePath: selectedPath, texW, texH }, yMid, scale);
+  } else if (/\/fox\//.test(lower)) {
+    modelLabel = "여우";
+    const yMid = 16;
+    const scale = 24;
+    addMinecraftBox(quads, { origin: [-4, 12, 4], size: [8, 6, 6], uv: [1, 5], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-2, 16, 10], size: [4, 2, 3], uv: [6, 18], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-4, 10, 6], size: [2, 2, 1], uv: [8, 1], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [2, 10, 6], size: [2, 2, 1], uv: [15, 1], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-3, 12, -4], size: [6, 11, 6], uv: [24, 15], pivot: [0, 15, 0], rotate: [90, 0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-3, 18, 2], size: [2, 6, 2], uv: [13, 24], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [1, 18, 2], size: [2, 6, 2], uv: [4, 24], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-3, 18, -5], size: [2, 6, 2], uv: [13, 24], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [1, 18, -5], size: [2, 6, 2], uv: [4, 24], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-2, 14, -12], size: [4, 9, 5], uv: [30, 0], pivot: [0, 16, -6], rotate: [90, 0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+  } else if (/\/bee\/bee(?!_stinger)/.test(lower)) {
+    modelLabel = "꿀벌";
+    const yMid = 18;
+    const scale = 22;
+    addMinecraftBox(quads, { origin: [-3.5, 15, -5], size: [7, 7, 10], uv: [0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-2.5, 16, 5], size: [1, 2, 3], uv: [2, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [1.5, 16, 5], size: [1, 2, 3], uv: [2, 3], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-10.5, 14.5, -2], size: [9, 0.5, 6], uv: [0, 18], pivot: [-1.5, 15, 0], rotate: [0, 0, -14], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [1.5, 14.5, -2], size: [9, 0.5, 6], uv: [0, 18], mirror: true, pivot: [1.5, 15, 0], rotate: [0, 0, 14], texturePath: selectedPath, texW, texH }, yMid, scale);
+  } else if (/\/squid\//.test(lower)) {
+    modelLabel = lower.includes("glow") ? "발광 오징어" : "오징어";
+    const yMid = 8;
+    const scale = 40;
+    addMinecraftBox(quads, { origin: [-6, -8, -6], size: [12, 16, 12], uv: [0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    for (let i = 0; i < 8; i++) {
+      const ang = (i / 8) * Math.PI * 2;
+      const rx = Math.round(Math.cos(ang) * 4);
+      const rz = Math.round(Math.sin(ang) * 4);
+      addMinecraftBox(quads, { origin: [rx - 1, 8, rz - 1], size: [2, 16, 2], uv: [48, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    }
+  } else if (/\/snow_golem\.png$/.test(lower)) {
+    modelLabel = "눈 골렘";
+    const yMid = 10;
+    const scale = 38;
+    addMinecraftBox(quads, { origin: [-4, -8, -4], size: [8, 8, 8], uv: [0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-5, 0, -5], size: [10, 10, 10], uv: [0, 16], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-6, 10, -6], size: [12, 12, 12], uv: [0, 36], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-15, 2, -1], size: [12, 2, 2], uv: [32, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [3, 2, -1], size: [12, 2, 2], uv: [32, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+  } else if (/\/wither\/wither/.test(lower)) {
+    modelLabel = "위더";
+    const yMid = 10;
+    const scale = 34;
+    addMinecraftBox(quads, { origin: [-4, -4, -4], size: [8, 8, 8], uv: [0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-12, -2, -3], size: [6, 6, 6], uv: [32, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [6, -2, -3], size: [6, 6, 6], uv: [32, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-10, 4, -1.5], size: [20, 3, 3], uv: [0, 16], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-1.5, 7, -1.5], size: [3, 10, 3], uv: [0, 22], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-1.5, 17, -1.5], size: [3, 6, 3], uv: [12, 22], pivot: [0, 17, 0], rotate: [-25, 0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+  } else if (/\/shulker\/shulker/.test(lower)) {
+    modelLabel = "셜커";
+    const yMid = 12;
+    const scale = 28;
+    addMinecraftBox(quads, { origin: [-8, 12, -8], size: [16, 8, 16], uv: [0, 28], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-8, 2, -8], size: [16, 12, 16], uv: [0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-3, 9, -3], size: [6, 6, 6], uv: [0, 52], texturePath: selectedPath, texW, texH }, yMid, scale);
+  } else if (/\/axolotl\//.test(lower)) {
+    modelLabel = "아홀로틀";
+    const yMid = 18;
+    const scale = 22;
+    addMinecraftBox(quads, { origin: [-4, 14, 4], size: [8, 5, 5], uv: [0, 1], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-4, 15, -5], size: [8, 11, 4], uv: [0, 11], pivot: [0, 17, 0], rotate: [90, 0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-7, 13, 5], size: [3, 7, 0.5], uv: [3, 37], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [4, 13, 5], size: [3, 7, 0.5], uv: [3, 37], mirror: true, texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-0.5, 15, -14], size: [1, 12, 5], uv: [2, 19], pivot: [0, 17, -8], rotate: [90, 0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+  } else if (/\/allay\//.test(lower)) {
+    modelLabel = "알레이";
+    const yMid = 18;
+    const scale = 18;
+    addMinecraftBox(quads, { origin: [-2.5, 11, -2.5], size: [5, 5, 5], uv: [0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-1.5, 16, -1.5], size: [3, 6, 4], uv: [0, 10], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-0.5, 15, -7], size: [1, 5, 8], uv: [16, 14], pivot: [-0.5, 16, -2], rotate: [0, -25, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-0.5, 15, -7], size: [1, 5, 8], uv: [16, 14], pivot: [0.5, 16, -2], rotate: [0, 25, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+  } else if (/\/guardian(_elder)?\.png$/.test(lower)) {
+    modelLabel = lower.includes("elder") ? "엘더 가디언" : "가디언";
+    const yMid = 14;
+    const scale = 32;
+    addMinecraftBox(quads, { origin: [-6, 8, -6], size: [12, 12, 12], uv: [0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-2, 12, -14], size: [4, 4, 8], uv: [40, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-1.5, 12.5, -21], size: [3, 3, 7], uv: [0, 54], texturePath: selectedPath, texW, texH }, yMid, scale);
+  } else if (/\/warden\/warden\.png$/.test(lower)) {
+    modelLabel = "워든";
+    const yMid = 6;
+    const scale = 56;
+    addMinecraftBox(quads, { origin: [-8, -19, -5], size: [16, 16, 10], uv: [0, 32], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-18, -28, 0], size: [14, 16, 1], uv: [58, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [4, -28, 0], size: [14, 16, 1], uv: [58, 0], mirror: true, texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-9, -3, -5.5], size: [18, 21, 11], uv: [0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-17, -2, -4], size: [8, 28, 8], uv: [44, 50], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [9, -2, -4], size: [8, 28, 8], uv: [0, 58], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-7, 18, -3], size: [6, 13, 6], uv: [76, 48], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [1, 18, -3], size: [6, 13, 6], uv: [76, 76], texturePath: selectedPath, texW, texH }, yMid, scale);
+  } else if (/\/bed\//.test(lower)) {
+    modelLabel = "침대";
+    const yMid = 12;
+    const scale = 34;
+    addMinecraftBox(quads, { origin: [-8, 8, -16], size: [16, 16, 6], uv: [0, 0], pivot: [0, 12, -8], rotate: [90, 0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
+    addMinecraftBox(quads, { origin: [-8, 8, 0], size: [16, 16, 6], uv: [0, 22], pivot: [0, 12, 8], rotate: [90, 0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
   } else if (/\/shield_base/.test(lower)) {
     modelLabel = "방패";
     const yMid = 0;
     const scale = 26;
     addMinecraftBox(quads, { origin: [-6, -11, 0], size: [12, 22, 1], uv: [0, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
     addMinecraftBox(quads, { origin: [-1, -3, -6], size: [2, 6, 6], uv: [26, 0], texturePath: selectedPath, texW, texH }, yMid, scale);
-  } else if (/\/(villager|zombie_villager|wandering_trader|witch|illager)/.test(lower)) {
+  } else if (/\/(villager|zombie_villager|wandering_trader|witch|illager)\/(?!.*profession_level)/.test(lower) || /\/(wandering_trader|witch)\.png$/.test(lower)) {
     modelLabel = "주민형 몹";
     const yMid = 8;
     const scale = 32;
@@ -870,14 +1008,50 @@ export async function buildEntityModel(
     modelLabel = "휴머노이드";
     addHumanoidGeometry(quads, selectedPath, texW, texH, texH <= 32);
   } else {
-    // 그 외 엔티티 텍스처: 텍스처가 그려진 3D 회전 큐브/시트 프리뷰
+    // 그 외 모든 엔티티/시트 텍스처: 원본 비율에 맞춘 양면 3D 시트 카드로 UV 누락 없이 렌더링
     modelLabel = "엔티티 시트";
-    addMinecraftBox(
-      quads,
-      { origin: [-8, -8, -0.5], size: [16, 16, 1], uv: [0, 0], texturePath: selectedPath, texW: 16, texH: 16 },
-      0,
-      20
-    );
+    const maxEdge = Math.max(rawW, rawH);
+    const halfW = (rawW / maxEdge) * 0.72;
+    const halfH = (rawH / maxEdge) * 0.72;
+    const depth = 0.03;
+
+    // Front (+Z)
+    quads.push({
+      corners: [
+        [-halfW, halfH, depth],
+        [-halfW, -halfH, depth],
+        [halfW, -halfH, depth],
+        [halfW, halfH, depth],
+      ],
+      uvs: [
+        [0, 0],
+        [0, 1],
+        [1, 1],
+        [1, 0],
+      ],
+      texturePath: selectedPath,
+      shade: FACE_SHADES.front,
+      tint: null,
+    });
+
+    // Back (-Z)
+    quads.push({
+      corners: [
+        [halfW, halfH, -depth],
+        [halfW, -halfH, -depth],
+        [-halfW, -halfH, -depth],
+        [-halfW, halfH, -depth],
+      ],
+      uvs: [
+        [0, 0],
+        [0, 1],
+        [1, 1],
+        [1, 0],
+      ],
+      texturePath: selectedPath,
+      shade: FACE_SHADES.back,
+      tint: null,
+    });
   }
 
   return { modelLabel, quads, textures };

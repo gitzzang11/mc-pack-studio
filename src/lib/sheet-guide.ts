@@ -179,7 +179,153 @@ export function getSheetUvGuideRegions(
     );
   }
 
-  if (/\/(villager|zombie_villager|wandering_trader|witch|illager)/.test(lower)) {
+  if (/\/wolf\/(?!.*(collar|armor_crackiness))/.test(lower)) {
+    return mapBoxesToNormalized(
+      [
+        { uv: [0, 0], size: [6, 6, 4], label: "머리", color: "#38bdf8" },
+        { uv: [21, 0], size: [8, 6, 7], label: "갈기", color: "#a78bfa" },
+        { uv: [18, 14], size: [6, 9, 6], label: "몸통", color: "#22c55e" },
+        { uv: [0, 18], size: [2, 8, 2], label: "다리", color: "#fb923c" },
+        { uv: [9, 18], size: [2, 8, 2], label: "꼬리", color: "#facc15" },
+      ],
+      64,
+      32
+    );
+  }
+
+  if (/\/cat\/(?!.*collar)/.test(lower)) {
+    return mapBoxesToNormalized(
+      [
+        { uv: [0, 0], size: [5, 4, 5], label: "머리", color: "#38bdf8" },
+        { uv: [20, 0], size: [4, 16, 6], label: "몸통", color: "#22c55e" },
+        { uv: [40, 0], size: [2, 10, 2], label: "앞다리", color: "#fb923c" },
+        { uv: [8, 13], size: [2, 6, 2], label: "뒷다리", color: "#facc15" },
+      ],
+      64,
+      32
+    );
+  }
+
+  if (/\/fox\//.test(lower)) {
+    return mapBoxesToNormalized(
+      [
+        { uv: [1, 5], size: [8, 6, 6], label: "머리", color: "#38bdf8" },
+        { uv: [24, 15], size: [6, 11, 6], label: "몸통", color: "#22c55e" },
+        { uv: [30, 0], size: [4, 9, 5], label: "꼬리", color: "#facc15" },
+      ],
+      48,
+      32
+    );
+  }
+
+  if (/\/bee\/bee(?!_stinger)/.test(lower)) {
+    return mapBoxesToNormalized(
+      [
+        { uv: [0, 0], size: [7, 7, 10], label: "몸통", color: "#22c55e" },
+        { uv: [0, 18], size: [9, 0, 6], label: "날개", color: "#38bdf8" },
+      ],
+      64,
+      64
+    );
+  }
+
+  if (/\/squid\//.test(lower)) {
+    return mapBoxesToNormalized(
+      [
+        { uv: [0, 0], size: [12, 16, 12], label: "몸통", color: "#22c55e" },
+        { uv: [48, 0], size: [2, 16, 2], label: "다리", color: "#38bdf8" },
+      ],
+      64,
+      32
+    );
+  }
+
+  if (/\/snow_golem\.png$/.test(lower)) {
+    return mapBoxesToNormalized(
+      [
+        { uv: [0, 0], size: [8, 8, 8], label: "머리", color: "#38bdf8" },
+        { uv: [0, 16], size: [10, 10, 10], label: "상체", color: "#22c55e" },
+        { uv: [0, 36], size: [12, 12, 12], label: "하체", color: "#a78bfa" },
+      ],
+      64,
+      64
+    );
+  }
+
+  if (/\/wither\/wither/.test(lower)) {
+    return mapBoxesToNormalized(
+      [
+        { uv: [0, 0], size: [8, 8, 8], label: "중앙 머리", color: "#38bdf8" },
+        { uv: [32, 0], size: [6, 6, 6], label: "측면 머리", color: "#a78bfa" },
+        { uv: [0, 16], size: [20, 3, 3], label: "어깨", color: "#22c55e" },
+      ],
+      64,
+      64
+    );
+  }
+
+  if (/\/shulker\/shulker/.test(lower)) {
+    return mapBoxesToNormalized(
+      [
+        { uv: [0, 0], size: [16, 12, 16], label: "뚜껑", color: "#a78bfa" },
+        { uv: [0, 28], size: [16, 8, 16], label: "바닥", color: "#22c55e" },
+        { uv: [0, 52], size: [6, 6, 6], label: "머리", color: "#38bdf8" },
+      ],
+      64,
+      64
+    );
+  }
+
+  if (/\/axolotl\//.test(lower)) {
+    return mapBoxesToNormalized(
+      [
+        { uv: [0, 1], size: [8, 5, 5], label: "머리", color: "#38bdf8" },
+        { uv: [0, 11], size: [8, 11, 4], label: "몸통", color: "#22c55e" },
+        { uv: [2, 19], size: [1, 12, 5], label: "꼬리", color: "#facc15" },
+      ],
+      64,
+      64
+    );
+  }
+
+  if (/\/allay\//.test(lower)) {
+    return mapBoxesToNormalized(
+      [
+        { uv: [0, 0], size: [5, 5, 5], label: "머리", color: "#38bdf8" },
+        { uv: [0, 10], size: [3, 6, 4], label: "몸통", color: "#22c55e" },
+        { uv: [16, 14], size: [1, 5, 8], label: "날개", color: "#facc15" },
+      ],
+      32,
+      32
+    );
+  }
+
+  if (/\/warden\/warden\.png$/.test(lower)) {
+    return mapBoxesToNormalized(
+      [
+        { uv: [0, 32], size: [16, 16, 10], label: "머리", color: "#38bdf8" },
+        { uv: [0, 0], size: [18, 21, 11], label: "상체", color: "#22c55e" },
+        { uv: [44, 50], size: [8, 28, 8], label: "왼팔", color: "#facc15" },
+        { uv: [0, 58], size: [8, 28, 8], label: "오른팔", color: "#facc15" },
+        { uv: [76, 48], size: [6, 13, 6], label: "다리", color: "#fb923c" },
+      ],
+      128,
+      128
+    );
+  }
+
+  if (/\/bed\//.test(lower)) {
+    return mapBoxesToNormalized(
+      [
+        { uv: [0, 0], size: [16, 16, 6], label: "머리쪽", color: "#38bdf8" },
+        { uv: [0, 22], size: [16, 16, 6], label: "발쪽", color: "#22c55e" },
+      ],
+      64,
+      64
+    );
+  }
+
+  if (/\/(villager|zombie_villager|wandering_trader|witch|illager)\/(?!.*profession_level)/.test(lower) || /\/(wandering_trader|witch)\.png$/.test(lower)) {
     return mapBoxesToNormalized(
       [
         { uv: [0, 0], size: [8, 10, 8], label: "머리", color: "#38bdf8" },
