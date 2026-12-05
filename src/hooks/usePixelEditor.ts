@@ -1001,6 +1001,33 @@ export function usePixelEditor({
           throw new Error("유효하지 않은 이미지 크기입니다.");
         }
 
+        const rawW = img.naturalWidth;
+        const rawH = img.naturalHeight;
+        const MAX_HD_SHEET_EDGE = 512;
+
+        const computeSheetTargetAndFit = (baseW: number, baseH: number) => {
+          let targetW = baseW;
+          let targetH = baseH;
+          if (isHd) {
+            const maxBaseEdge = Math.max(baseW, baseH);
+            const desiredEdge = Math.min(
+              MAX_HD_SHEET_EDGE,
+              Math.max(maxBaseEdge, Math.max(rawW, rawH))
+            );
+            if (desiredEdge > maxBaseEdge) {
+              const sheetScale = desiredEdge / maxBaseEdge;
+              targetW = Math.max(1, Math.round(baseW * sheetScale));
+              targetH = Math.max(1, Math.round(baseH * sheetScale));
+            }
+          }
+          const fitScale = Math.min(targetW / rawW, targetH / rawH);
+          const drawW = Math.max(1, Math.round(rawW * fitScale));
+          const drawH = Math.max(1, Math.round(rawH * fitScale));
+          const drawX = Math.floor((targetW - drawW) / 2);
+          const drawY = Math.floor((targetH - drawH) / 2);
+          return { targetW, targetH, drawX, drawY, drawW, drawH };
+        };
+
         if (viewMode === "net") {
           const buf = netBuffersRef.current.get(selectedPath);
           const mainCanvas = canvasRef.current;
@@ -1009,23 +1036,15 @@ export function usePixelEditor({
 
           captureNetBeforeSnapshots();
 
-          const rawW = img.naturalWidth;
-          const rawH = img.naturalHeight;
-          const MAX_NET_EDGE = 512;
-
-          let targetW = buf.width;
-          let targetH =
+          const baseW = buf.width;
+          const baseH =
             buf.height >= buf.width * 2 && buf.height % buf.width === 0
               ? buf.width
               : buf.height;
+          const { targetW, targetH, drawX, drawY, drawW, drawH } =
+            computeSheetTargetAndFit(baseW, baseH);
 
-          if (isHd) {
-            const scale =
-              Math.max(rawW, rawH) > MAX_NET_EDGE
-                ? MAX_NET_EDGE / Math.max(rawW, rawH)
-                : 1;
-            targetW = Math.max(1, Math.round(rawW * scale));
-            targetH = Math.max(1, Math.round(rawH * scale));
+          if (buf.width !== targetW || buf.height !== targetH) {
             buf.width = targetW;
             buf.height = targetH;
             netFaceSizeRef.current = { width: targetW, height: targetH };
@@ -1036,23 +1055,20 @@ export function usePixelEditor({
             mainCanvas.width = netW;
             mainCanvas.height = netH;
             updateDimensions(netW, netH);
-
-            bCtx.imageSmoothingEnabled = scale < 1;
-            if (scale < 1) {
-              bCtx.imageSmoothingQuality = "high";
-            }
-          } else {
-            bCtx.imageSmoothingEnabled = false;
           }
 
+          bCtx.imageSmoothingEnabled = isHd;
+          if (isHd) {
+            bCtx.imageSmoothingQuality = "high";
+          }
           bCtx.clearRect(0, 0, targetW, targetH);
-          bCtx.drawImage(img, 0, 0, targetW, targetH);
+          bCtx.drawImage(img, drawX, drawY, drawW, drawH);
           netTouchedPathsRef.current.add(selectedPath);
           blitAllSlotsToNetCanvas(selectedPath);
           await commitNetTransaction();
           onSuccess?.(
             isHd
-              ? `원본 이미지(${targetW}×${targetH})가 그대로 적용되었습니다.`
+              ? `사진이 시트 비율(${targetW}×${targetH}) 고화질로 적용되었습니다.`
               : "사진이 픽셀화되어 적용되었습니다."
           );
           return true;
@@ -1062,17 +1078,10 @@ export function usePixelEditor({
         const ctx = canvas?.getContext("2d", { willReadFrequently: true });
         if (!canvas || !ctx) return false;
 
-        const MAX_ORIGINAL_EDGE = 2048;
         const curW = canvas.width || 16;
         const curH = canvas.height || 16;
-        const rawW = img.naturalWidth;
-        const rawH = img.naturalHeight;
-        const originalScale =
-          isHd && Math.max(rawW, rawH) > MAX_ORIGINAL_EDGE
-            ? MAX_ORIGINAL_EDGE / Math.max(rawW, rawH)
-            : 1;
-        const targetW = isHd ? Math.max(1, Math.round(rawW * originalScale)) : curW;
-        const targetH = isHd ? Math.max(1, Math.round(rawH * originalScale)) : curH;
+        const { targetW, targetH, drawX, drawY, drawW, drawH } =
+          computeSheetTargetAndFit(curW, curH);
 
         if (canvas.width !== targetW || canvas.height !== targetH) {
           canvas.width = targetW;
@@ -1080,21 +1089,16 @@ export function usePixelEditor({
           updateDimensions(targetW, targetH);
         }
 
-        const useSmoothScale = isHd && originalScale < 1;
-        ctx.imageSmoothingEnabled = useSmoothScale;
-        if (useSmoothScale) {
+        ctx.imageSmoothingEnabled = isHd;
+        if (isHd) {
           ctx.imageSmoothingQuality = "high";
         }
         ctx.clearRect(0, 0, targetW, targetH);
-        if (isHd && originalScale === 1) {
-          ctx.drawImage(img, 0, 0);
-        } else {
-          ctx.drawImage(img, 0, 0, targetW, targetH);
-        }
+        ctx.drawImage(img, drawX, drawY, drawW, drawH);
         await commitSingleSnapshot();
         onSuccess?.(
           isHd
-            ? `원본 이미지(${targetW}×${targetH})가 그대로 적용되었습니다.`
+            ? `사진이 시트 비율(${targetW}×${targetH}) 고화질로 적용되었습니다.`
             : "사진이 픽셀화되어 적용되었습니다."
         );
         return true;
