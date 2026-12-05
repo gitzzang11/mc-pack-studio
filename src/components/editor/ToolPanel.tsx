@@ -132,7 +132,7 @@ export const ToolPanel = memo(function ToolPanel({
   return (
     <aside
       aria-label="실시간 미리보기 및 픽셀 에디팅 도구"
-      className="flex w-68 shrink-0 flex-col gap-3.5 overflow-y-auto border-l-2 border-[#333a45] bg-[#181b21] p-3.5"
+      className="flex w-72 shrink-0 flex-col gap-3.5 overflow-y-auto border-l-2 border-[#333a45] bg-[#181b21] p-3.5"
     >
       {/* Live 3D Block, Equipped, Entity & Tile Preview */}
       <LivePreviewPanel
