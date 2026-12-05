@@ -34,7 +34,7 @@ interface PixelCanvasAreaProps {
   onPointerLeave: () => void;
 }
 
-const MIN_ZOOM = 0.25;
+const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 48;
 
 const EMPTY_NET_CORNERS: readonly { col: number; row: number }[] = [

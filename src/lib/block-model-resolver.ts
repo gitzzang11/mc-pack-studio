@@ -582,7 +582,12 @@ export async function resolveBlockModelGeometry(
   // Adjust UV vertical range for animated strip textures (e.g. 16x512 -> frame 0)
   const quads: ResolvedModelQuad[] = rawQuads.map((quad) => {
     const img = textures.get(quad.texturePath);
-    if (!img || img.naturalHeight <= img.naturalWidth) {
+    if (
+      !img ||
+      img.naturalWidth <= 0 ||
+      img.naturalHeight < img.naturalWidth * 2 ||
+      img.naturalHeight % img.naturalWidth !== 0
+    ) {
       return quad;
     }
     const vScale = img.naturalWidth / img.naturalHeight;

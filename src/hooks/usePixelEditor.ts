@@ -984,14 +984,25 @@ export function usePixelEditor({
 
           captureNetBeforeSnapshots();
 
-          let targetW = buf.width;
-          let targetH = buf.height > buf.width ? buf.width : buf.height;
+          const rawW = img.naturalWidth;
+          const rawH = img.naturalHeight;
+          const MAX_NET_EDGE = 512;
 
-          if (isHd && buf.width < 256) {
-            const nextSize = resizeCanvasPixels(buf, 256);
-            targetW = nextSize.width;
-            targetH =
-              nextSize.height > nextSize.width ? nextSize.width : nextSize.height;
+          let targetW = buf.width;
+          let targetH =
+            buf.height >= buf.width * 2 && buf.height % buf.width === 0
+              ? buf.width
+              : buf.height;
+
+          if (isHd) {
+            const scale =
+              Math.max(rawW, rawH) > MAX_NET_EDGE
+                ? MAX_NET_EDGE / Math.max(rawW, rawH)
+                : 1;
+            targetW = Math.max(1, Math.round(rawW * scale));
+            targetH = Math.max(1, Math.round(rawH * scale));
+            buf.width = targetW;
+            buf.height = targetH;
             netFaceSizeRef.current = { width: targetW, height: targetH };
             setNetFaceSize({ width: targetW, height: targetH });
 
@@ -1000,12 +1011,15 @@ export function usePixelEditor({
             mainCanvas.width = netW;
             mainCanvas.height = netH;
             updateDimensions(netW, netH);
+
+            bCtx.imageSmoothingEnabled = scale < 1;
+            if (scale < 1) {
+              bCtx.imageSmoothingQuality = "high";
+            }
+          } else {
+            bCtx.imageSmoothingEnabled = false;
           }
 
-          bCtx.imageSmoothingEnabled = isHd;
-          if (isHd) {
-            bCtx.imageSmoothingQuality = "high";
-          }
           bCtx.clearRect(0, 0, targetW, targetH);
           bCtx.drawImage(img, 0, 0, targetW, targetH);
           netTouchedPathsRef.current.add(selectedPath);
@@ -1013,7 +1027,7 @@ export function usePixelEditor({
           await commitNetTransaction();
           onSuccess?.(
             isHd
-              ? `사진이 고화질(${targetW}×${targetH})로 적용되었습니다.`
+              ? `원본 이미지(${targetW}×${targetH})가 그대로 적용되었습니다.`
               : "사진이 픽셀화되어 적용되었습니다."
           );
           return;
@@ -1023,13 +1037,17 @@ export function usePixelEditor({
         const ctx = canvas?.getContext("2d", { willReadFrequently: true });
         if (!canvas || !ctx) return;
 
+        const MAX_ORIGINAL_EDGE = 2048;
         const curW = canvas.width || 16;
         const curH = canvas.height || 16;
-        const targetW = isHd && curW < 256 ? 256 : curW;
-        const targetH =
-          targetW === curW
-            ? curH
-            : Math.max(1, Math.round((curH / curW) * targetW));
+        const rawW = img.naturalWidth;
+        const rawH = img.naturalHeight;
+        const originalScale =
+          isHd && Math.max(rawW, rawH) > MAX_ORIGINAL_EDGE
+            ? MAX_ORIGINAL_EDGE / Math.max(rawW, rawH)
+            : 1;
+        const targetW = isHd ? Math.max(1, Math.round(rawW * originalScale)) : curW;
+        const targetH = isHd ? Math.max(1, Math.round(rawH * originalScale)) : curH;
 
         if (canvas.width !== targetW || canvas.height !== targetH) {
           canvas.width = targetW;
@@ -1037,16 +1055,21 @@ export function usePixelEditor({
           updateDimensions(targetW, targetH);
         }
 
-        ctx.imageSmoothingEnabled = isHd;
-        if (isHd) {
+        const useSmoothScale = isHd && originalScale < 1;
+        ctx.imageSmoothingEnabled = useSmoothScale;
+        if (useSmoothScale) {
           ctx.imageSmoothingQuality = "high";
         }
         ctx.clearRect(0, 0, targetW, targetH);
-        ctx.drawImage(img, 0, 0, targetW, targetH);
+        if (isHd && originalScale === 1) {
+          ctx.drawImage(img, 0, 0);
+        } else {
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+        }
         await commitSingleSnapshot();
         onSuccess?.(
           isHd
-            ? `사진이 고화질(${targetW}×${targetH})로 적용되었습니다.`
+            ? `원본 이미지(${targetW}×${targetH})가 그대로 적용되었습니다.`
             : "사진이 픽셀화되어 적용되었습니다."
         );
       } catch (error) {
@@ -1100,7 +1123,8 @@ export function usePixelEditor({
           restoredPrimarySize = {
             width: change.before.width,
             height:
-              change.before.height > change.before.width
+              change.before.height >= change.before.width * 2 &&
+              change.before.height % change.before.width === 0
                 ? change.before.width
                 : change.before.height,
           };
@@ -1193,7 +1217,8 @@ export function usePixelEditor({
           restoredPrimarySize = {
             width: change.after.width,
             height:
-              change.after.height > change.after.width
+              change.after.height >= change.after.width * 2 &&
+              change.after.height % change.after.width === 0
                 ? change.after.width
                 : change.after.height,
           };

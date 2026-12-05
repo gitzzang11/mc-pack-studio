@@ -93,9 +93,8 @@ const TOOLS: {
   {
     id: "image_add",
     label: "📷 사진 추가",
-    shortcut: "HD",
-    description:
-      "사진 디테일을 유지해 256×256 고화질 캔버스에 부드럽게 적용",
+    shortcut: "원본",
+    description: "업로드한 이미지를 원본 해상도와 픽셀 그대로(1:1) 캔버스에 적용",
     icon: ImagePlus,
   },
 ];

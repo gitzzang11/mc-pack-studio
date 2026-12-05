@@ -89,7 +89,10 @@ export function LivePreviewPanel({
       ? rotationState.value
       : defaultRotation;
 
-  const isAnimatedStrip = canvasSize.height > canvasSize.width;
+  const isAnimatedStrip =
+    canvasSize.width > 0 &&
+    canvasSize.height >= canvasSize.width * 2 &&
+    canvasSize.height % canvasSize.width === 0;
   const canToggleWearable = Boolean(wearableInfo) && /\/item\//i.test(selectedPath ?? "");
   const canEditWornSheet =
     Boolean(wearableInfo) &&
