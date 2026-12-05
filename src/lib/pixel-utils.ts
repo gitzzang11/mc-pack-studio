@@ -308,7 +308,7 @@ export function transformCanvasPixels(
 }
 
 /**
- * 캔버스를 지정된 가로 해상도(예: 16, 32, 64, 128, 256)로 무보간(Nearest-Neighbor) 리사이즈합니다.
+ * 캔버스를 지정된 가로 해상도(16, 32, 64, 128, 256, 512, 1024)로 무보간(Nearest-Neighbor) 리사이즈합니다.
  */
 export function resizeCanvasPixels(
   canvas: HTMLCanvasElement,
@@ -319,7 +319,7 @@ export function resizeCanvasPixels(
   const safeWidth = Math.max(1, Math.min(1024, Math.round(targetWidth)));
   const safeHeight = Math.max(
     1,
-    Math.min(1024, Math.round((srcHeight / srcWidth) * safeWidth))
+    Math.min(4096, Math.round((srcHeight / srcWidth) * safeWidth))
   );
 
   if (srcWidth === safeWidth && srcHeight === safeHeight) {

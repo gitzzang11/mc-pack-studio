@@ -35,7 +35,6 @@ interface ToolPanelProps {
   livePreviewUrl: string | null;
   selectedPath: string | null;
   canvasSize: { width: number; height: number };
-  activeResolutionWidth: number;
   zipInstance: JSZip | null;
   modifiedTextures: Map<string, Blob>;
   isSelectedModified: boolean;
@@ -49,7 +48,6 @@ interface ToolPanelProps {
   onSelectColor: (hex: string) => void;
   onSelectTexturePath?: (path: string) => void;
   onTransformCanvas: (mode: CanvasTransformMode) => void;
-  onResizeTexture: (targetWidth: number) => void;
   onImportImage: (file: File, mode: ImageImportMode) => void;
   onOpenImageAdjust: () => void;
   onToggleFreeTransform: () => void;
@@ -67,7 +65,6 @@ interface ToolPanelProps {
 }
 
 const BRUSH_SIZES = [1, 2, 4, 8] as const;
-const RESOLUTION_PRESETS = [16, 32, 64, 128, 256] as const;
 
 const TOOLS: {
   id: EditorTool;
@@ -129,7 +126,6 @@ export const ToolPanel = memo(function ToolPanel({
   livePreviewUrl,
   selectedPath,
   canvasSize,
-  activeResolutionWidth,
   zipInstance,
   modifiedTextures,
   isSelectedModified,
@@ -143,7 +139,6 @@ export const ToolPanel = memo(function ToolPanel({
   onSelectColor,
   onSelectTexturePath,
   onTransformCanvas,
-  onResizeTexture,
   onImportImage,
   onOpenImageAdjust,
   onToggleFreeTransform,
@@ -403,47 +398,6 @@ export const ToolPanel = memo(function ToolPanel({
           />
           <span>사진 자르기 (영역 지정)</span>
         </button>
-
-        {/* Resolution Presets (Nearest-Neighbor Crisp Upscale / Downscale) */}
-        <div className="mt-2.5">
-          <div className="mb-1.5 flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-slate-400">
-              해상도 (최근접 픽셀)
-            </span>
-            <span className="font-mono text-[10px] text-slate-300">
-              {selectedPath && activeResolutionWidth > 0
-                ? `${activeResolutionWidth}px 기준`
-                : "-"}
-            </span>
-          </div>
-          <div
-            role="group"
-            aria-label="텍스처 해상도 프리셋"
-            className="grid grid-cols-5 gap-1"
-          >
-            {RESOLUTION_PRESETS.map((preset) => {
-              const isCurrent =
-                Boolean(selectedPath) && activeResolutionWidth === preset;
-              return (
-                <button
-                  key={preset}
-                  type="button"
-                  disabled={!selectedPath || isCurrent}
-                  aria-pressed={isCurrent}
-                  onClick={() => onResizeTexture(preset)}
-                  title={`가로 ${preset}px 기준 해상도로 변환 (HD 텍스처 지원)`}
-                  className={`border py-1 font-mono text-[10px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#22c55e] ${
-                    isCurrent
-                      ? "border-[#22c55e] bg-[#22c55e]/20 text-emerald-200"
-                      : "border-[#333a45] bg-[#222730] text-slate-200 hover:bg-[#2c3340] disabled:opacity-40"
-                  }`}
-                >
-                  {preset}×
-                </button>
-              );
-            })}
-          </div>
-        </div>
       </section>
 
       {/* Color Wheel, Active Color & Similar Shades */}

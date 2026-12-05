@@ -84,7 +84,7 @@ function SmartLayerCanvas({
         1,
         Math.min(naturalHeight - sy, Math.round(effCrop.height))
       );
-      const maxBuf = 768;
+      const maxBuf = 1024;
       const bufScale = Math.max(sw, sh) > maxBuf ? maxBuf / Math.max(sw, sh) : 1;
       const bw = Math.max(1, Math.round(sw * bufScale));
       const bh = Math.max(1, Math.round(sh * bufScale));
@@ -178,7 +178,7 @@ interface PixelCanvasAreaProps {
   onPointerLeave: () => void;
 }
 
-const MIN_ZOOM = 0.1;
+const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 48;
 
 const EMPTY_NET_CORNERS: readonly { col: number; row: number }[] = [
@@ -283,7 +283,7 @@ export function PixelCanvasArea({
     return Math.max(MIN_ZOOM, Math.floor(clamped * 100) / 100);
   }, [canvasSize.height, canvasSize.width, viewMode]);
 
-  // HD(64/128/256) 텍스처 열기 또는 해상도 변환 시 화면 밖으로 넘치지 않도록 자동 맞춤 줌
+  // HD(64~1024) 텍스처 열기 또는 해상도 변환 시 화면 밖으로 넘치지 않도록 자동 맞춤 줌
   useEffect(() => {
     if (!selectedPath) {
       prevFitKeyRef.current = null;

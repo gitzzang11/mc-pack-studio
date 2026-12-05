@@ -725,9 +725,16 @@ export function ResourcePackEditor() {
         isExporting={isExportingZip}
         canUndo={canUndo}
         canRedo={canRedo}
+        hasSelectedTexture={Boolean(selectedPath)}
+        activeResolutionWidth={
+          activeViewMode === "net" ? netFaceSize.width : canvasSize.width
+        }
         onUndo={handleUndoClick}
         onRedo={handleRedoClick}
         onChangePackFormat={(fmt) => void handleChangePackFormat(fmt)}
+        onResizeTexture={(targetWidth) => {
+          void resizeCurrentTexture(targetWidth);
+        }}
         onOpenSettings={handleOpenSettings}
         onTriggerUpload={handleTriggerUpload}
         onExportZip={handleExportClick}
@@ -834,9 +841,6 @@ export function ResourcePackEditor() {
           livePreviewUrl={livePreviewUrl}
           selectedPath={selectedPath}
           canvasSize={canvasSize}
-          activeResolutionWidth={
-            activeViewMode === "net" ? netFaceSize.width : canvasSize.width
-          }
           zipInstance={zipInstance}
           modifiedTextures={modifiedTextures}
           isSelectedModified={selectedPath ? modifiedPaths.has(selectedPath) : false}
@@ -850,9 +854,6 @@ export function ResourcePackEditor() {
           onSelectColor={recordRecentColor}
           onSelectTexturePath={handleSelectTexturePath}
           onTransformCanvas={handleTransformCanvas}
-          onResizeTexture={(targetWidth) => {
-            void resizeCurrentTexture(targetWidth);
-          }}
           onImportImage={(file, mode) => {
             void importImageToCanvas(file, mode).then((applied) => {
               if (applied) {

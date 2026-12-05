@@ -1440,6 +1440,7 @@ export function usePixelEditor({
       }
 
       renderStackToTargets(selectedPath);
+      setCropState(null);
       if (viewMode === "net") {
         blitAllSlotsToNetCanvas();
         netTouchedPathsRef.current.add(selectedPath);
@@ -1447,6 +1448,7 @@ export function usePixelEditor({
       } else {
         await commitSingleSnapshot();
       }
+      onSuccess?.(`텍스처 해상도가 ${nextW}×${nextH}(으)로 변경되었습니다.`);
     },
     [
       blitAllSlotsToNetCanvas,
@@ -1454,8 +1456,10 @@ export function usePixelEditor({
       commitNetTransaction,
       commitSingleSnapshot,
       isLoadingTexture,
+      onSuccess,
       renderStackToTargets,
       selectedPath,
+      setCropState,
       updateDimensions,
       viewMode,
     ]
