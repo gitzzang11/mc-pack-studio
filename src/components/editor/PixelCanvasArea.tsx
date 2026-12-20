@@ -4,6 +4,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import {
   Box,
   Check,
+  ClipboardPaste,
+  Copy,
   Crop,
   Grid3X3,
   ImageIcon,
@@ -25,6 +27,7 @@ import {
   type CropRect,
   type CursorPosition,
   type EditorTool,
+  type FloatingPasteMeta,
   type ImageAdjustments,
   type LayerMeta,
   type NetFaceSlot,
@@ -164,10 +167,18 @@ interface PixelCanvasAreaProps {
   activeLayerId?: string | null;
   freeTransform?: ImageAdjustments | null;
   cropRect?: CropRect | null;
+  selectionRect?: CropRect | null;
+  floatingPaste?: FloatingPasteMeta | null;
+  hasClipboard?: boolean;
   onViewModeChange: (mode: CanvasViewMode) => void;
   onZoomChange: (nextZoom: number) => void;
   onToggleGrid: () => void;
   onToggleSheetGuide?: () => void;
+  onCopySelection?: () => void;
+  onPastePixels?: () => void;
+  onMoveFloatingPaste?: (x: number, y: number) => void;
+  onCommitPaste?: (asNewLayer?: boolean) => void;
+  onCancelPaste?: () => void;
   onFreeTransformChange?: (next: ImageAdjustments) => void;
   onApplyFreeTransform?: () => void;
   onCancelFreeTransform?: () => void;
@@ -214,10 +225,18 @@ export function PixelCanvasArea({
   activeLayerId = null,
   freeTransform = null,
   cropRect = null,
+  selectionRect = null,
+  floatingPaste = null,
+  hasClipboard = false,
   onViewModeChange,
   onZoomChange,
   onToggleGrid,
   onToggleSheetGuide,
+  onCopySelection,
+  onPastePixels,
+  onMoveFloatingPaste,
+  onCommitPaste,
+  onCancelPaste,
   onFreeTransformChange,
   onApplyFreeTransform,
   onCancelFreeTransform,
@@ -255,6 +274,12 @@ export function PixelCanvasArea({
     scaleX: number;
     scaleY: number;
     origin: CropRect;
+  } | null>(null);
+  const pasteDragRef = useRef<{
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
   } | null>(null);
 
   const pendingDeltaYRef = useRef(0);
@@ -773,6 +798,32 @@ export function PixelCanvasArea({
     cropDragRef.current = null;
   };
 
+  const startPasteDrag = (event: React.PointerEvent<HTMLElement>) => {
+    if (!floatingPaste || event.button !== 0) return;
+    event.stopPropagation();
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    pasteDragRef.current = {
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: floatingPaste.x,
+      originY: floatingPaste.y,
+    };
+  };
+
+  const handlePasteDragMove = (event: React.PointerEvent<HTMLElement>) => {
+    const drag = pasteDragRef.current;
+    if (!drag || !onMoveFloatingPaste) return;
+    event.stopPropagation();
+    const dx = Math.round((event.clientX - drag.startX) / Math.max(0.01, zoom));
+    const dy = Math.round((event.clientY - drag.startY) / Math.max(0.01, zoom));
+    onMoveFloatingPaste(drag.originX + dx, drag.originY + dy);
+  };
+
+  const endPasteDrag = () => {
+    pasteDragRef.current = null;
+  };
+
   return (
     <main className="flex flex-1 min-w-0 flex-col bg-[#0f1115]">
       {/* Canvas Sub-Toolbar */}
@@ -861,6 +912,38 @@ export function PixelCanvasArea({
             </button>
           )}
 
+          {onCopySelection && onPastePixels && (
+            <div className="flex shrink-0 items-center border border-[#333a45] bg-[#181b21]">
+              <button
+                type="button"
+                disabled={!selectedPath}
+                onClick={onCopySelection}
+                title="선택 영역 또는 현재 캔버스 픽셀 복사 (Ctrl+C)"
+                aria-label="픽셀 복사"
+                className="flex items-center gap-1 whitespace-nowrap px-2 py-1 text-xs font-medium text-slate-300 hover:bg-[#222730] hover:text-white disabled:opacity-40 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#22c55e]"
+              >
+                <Copy className="h-3 w-3 text-sky-300" aria-hidden="true" />
+                <span>복사</span>
+              </button>
+              <button
+                type="button"
+                disabled={!selectedPath || !hasClipboard}
+                onClick={onPastePixels}
+                title="복사한 픽셀 붙여넣기 (Ctrl+V)"
+                aria-label="픽셀 붙여넣기"
+                className="flex items-center gap-1 whitespace-nowrap border-l border-[#333a45] px-2 py-1 text-xs font-medium text-slate-300 hover:bg-[#222730] hover:text-white disabled:opacity-40 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#22c55e]"
+              >
+                <ClipboardPaste
+                  className={`h-3 w-3 ${
+                    hasClipboard ? "text-emerald-300" : "text-slate-500"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>붙여넣기</span>
+              </button>
+            </div>
+          )}
+
           <div className="flex items-center border border-[#333a45] bg-[#181b21]">
             <button
               type="button"
@@ -941,7 +1024,9 @@ export function PixelCanvasArea({
                     zoom >= 1 || canvasSize.width < 128 ? "pixelated" : "auto",
                   touchAction: "none",
                   cursor:
-                    activeTool === "picker" || activeTool === "fill"
+                    activeTool === "picker" ||
+                    activeTool === "fill" ||
+                    activeTool === "select"
                       ? "crosshair"
                       : activeTool === "transform" ||
                           activeTool === "crop" ||
@@ -1206,6 +1291,7 @@ export function PixelCanvasArea({
                 cursorPos &&
                 !freeTransform &&
                 !cropRect &&
+                !floatingPaste &&
                 (() => {
                   const size = Math.max(1, Math.round(brushSize));
                   const offset = Math.floor((size - 1) / 2);
@@ -1223,6 +1309,65 @@ export function PixelCanvasArea({
                     />
                   );
                 })()}
+
+              {/* Pixel Marquee Selection Box Overlay */}
+              {selectionRect &&
+                !freeTransform &&
+                !cropRect &&
+                !floatingPaste && (
+                  <div
+                    data-testid="pixel-selection-box"
+                    aria-label="선택된 픽셀 영역"
+                    className="pointer-events-none absolute z-20 border border-dashed border-white shadow-[0_0_0_1px_rgba(14,165,233,0.95)] bg-sky-400/10"
+                    style={{
+                      left: `${selectionRect.x * zoom}px`,
+                      top: `${selectionRect.y * zoom}px`,
+                      width: `${Math.max(2, selectionRect.width * zoom)}px`,
+                      height: `${Math.max(2, selectionRect.height * zoom)}px`,
+                    }}
+                  >
+                    {selectionRect.width * zoom >= 36 && (
+                      <span className="pointer-events-none absolute -top-5 left-0 whitespace-nowrap border border-sky-400/70 bg-[#0f1115]/90 px-1 py-0.5 font-mono text-[9px] font-semibold text-sky-200">
+                        {selectionRect.width}×{selectionRect.height}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+              {/* Floating Paste Preview Overlay (Draggable before Commit) */}
+              {floatingPaste && (
+                <div
+                  data-testid="floating-paste-box"
+                  role="region"
+                  aria-label="붙여넣기 픽셀 위치 조정"
+                  onPointerDown={startPasteDrag}
+                  onPointerMove={handlePasteDragMove}
+                  onPointerUp={endPasteDrag}
+                  onPointerCancel={endPasteDrag}
+                  onDoubleClick={() => onCommitPaste?.(false)}
+                  title="드래그해 위치를 맞추고 Enter 또는 '여기에 붙이기 확정'을 누르세요 (더블클릭으로 즉시 적용)"
+                  style={{
+                    left: `${floatingPaste.x * zoom}px`,
+                    top: `${floatingPaste.y * zoom}px`,
+                    width: `${Math.max(2, floatingPaste.width * zoom)}px`,
+                    height: `${Math.max(2, floatingPaste.height * zoom)}px`,
+                    touchAction: "none",
+                  }}
+                  className="pointer-events-auto absolute z-30 cursor-move border-2 border-dashed border-[#22c55e] bg-[#22c55e]/10 shadow-[0_0_0_1px_rgba(0,0,0,0.85)]"
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={floatingPaste.previewUrl}
+                    alt="붙여넣기 미리보기"
+                    draggable={false}
+                    className="pointer-events-none h-full w-full select-none pixelated-canvas color-critical"
+                  />
+                  <span className="pointer-events-none absolute -top-5 left-0 whitespace-nowrap border border-[#22c55e]/80 bg-[#0f1115]/95 px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-300">
+                    붙여넣기 {floatingPaste.x},{floatingPaste.y} · {floatingPaste.width}×
+                    {floatingPaste.height}
+                  </span>
+                </div>
+              )}
 
               {isLoadingTexture && (
                 <div className="absolute inset-0 flex items-center justify-center bg-black/55 font-mono text-xs text-slate-200">
@@ -1419,6 +1564,8 @@ export function PixelCanvasArea({
               <kbd className="text-slate-200">E</kbd> 지우개 ·{" "}
               <kbd className="text-slate-200">G</kbd> 채우기 ·{" "}
               <kbd className="text-slate-200">I</kbd> 스포이드 ·{" "}
+              <kbd className="text-slate-200">M</kbd> 선택 ·{" "}
+              <kbd className="text-slate-200">Ctrl+C/V</kbd> 복사·붙여넣기 ·{" "}
               <kbd className="text-slate-200">Ctrl+Z</kbd> 실행 취소
               <span className="mx-2 text-slate-600">|</span>
               <kbd className="text-slate-200">휠</kbd> 확대/축소 ·{" "}
@@ -1727,6 +1874,56 @@ export function PixelCanvasArea({
               >
                 <Check className="h-3 w-3" aria-hidden="true" />
                 <span>{cropTargetMeta.isSmartCrop ? "비파괴 자르기" : "자르기 적용"}</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+      {/* Main-Canvas Floating Paste Action Bar */}
+      {floatingPaste && (
+        <section
+          aria-label="붙여넣은 픽셀 배치 및 확정"
+          className="shrink-0 border-t-2 border-[#22c55e]/70 bg-[#14171d] px-4 py-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="flex items-center gap-1.5 font-bold text-emerald-300">
+                <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>픽셀 붙여넣기 배치</span>
+              </span>
+              <span className="border border-[#333a45] bg-[#0f1115] px-2 py-0.5 font-mono text-[11px] text-slate-200">
+                X:{floatingPaste.x} · Y:{floatingPaste.y} · {floatingPaste.width}×
+                {floatingPaste.height}px
+              </span>
+              <span className="text-[11px] text-slate-400">
+                드래그 또는 방향키(←↑→↓, Shift+방향키)로 이동
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={onCancelPaste}
+                className="mc-button flex items-center gap-1 bg-[#222730] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-[#2c3340]"
+              >
+                <X className="h-3 w-3" aria-hidden="true" />
+                <span>취소 (Esc)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onCommitPaste?.(true)}
+                className="mc-button flex items-center gap-1 bg-[#222730] px-2.5 py-1 text-[11px] font-semibold text-sky-300 hover:bg-[#2c3340]"
+              >
+                <Layers className="h-3 w-3" aria-hidden="true" />
+                <span>새 레이어로 확정</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onCommitPaste?.(false)}
+                className="mc-button flex items-center gap-1 border-[#22c55e] bg-[#16a34a] px-3 py-1 text-[11px] font-bold text-white hover:bg-[#22c55e]"
+              >
+                <Check className="h-3 w-3" aria-hidden="true" />
+                <span>여기에 붙이기 확정 (Enter)</span>
               </button>
             </div>
           </div>

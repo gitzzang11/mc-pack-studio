@@ -3,6 +3,8 @@
 import { memo, useMemo, useRef } from "react";
 import type JSZip from "jszip";
 import {
+  ClipboardPaste,
+  Copy,
   Crop,
   Eraser,
   FlipHorizontal2,
@@ -14,8 +16,11 @@ import {
   Pipette,
   RotateCcw,
   RotateCw,
+  Scissors,
   SlidersHorizontal,
   Sparkles,
+  SquareDashedMousePointer,
+  Trash2,
 } from "lucide-react";
 import { ColorWheelPicker } from "@/components/editor/ColorWheelPicker";
 import { LayerPanel } from "@/components/editor/LayerPanel";
@@ -23,9 +28,11 @@ import { LivePreviewPanel } from "@/components/editor/LivePreviewPanel";
 import { generateSimilarColors, MINECRAFT_PALETTE } from "@/lib/pixel-utils";
 import type {
   CanvasTransformMode,
+  CropRect,
   EditorTool,
   ImageImportMode,
   LayerMeta,
+  PixelClipboardMeta,
 } from "@/types/editor";
 
 interface ToolPanelProps {
@@ -42,6 +49,8 @@ interface ToolPanelProps {
   isSelectedModified: boolean;
   isFreeTransformActive: boolean;
   isCropActive: boolean;
+  selectionRect: CropRect | null;
+  clipboardInfo: PixelClipboardMeta | null;
   layers: LayerMeta[];
   activeLayerId: string | null;
   onSelectTool: (tool: EditorTool) => void;
@@ -54,6 +63,12 @@ interface ToolPanelProps {
   onOpenImageAdjust: () => void;
   onToggleFreeTransform: () => void;
   onToggleCrop: () => void;
+  onSelectAllPixels: () => void;
+  onClearSelection: () => void;
+  onCopySelection: () => void;
+  onCutSelection: () => void;
+  onPastePixels: () => void;
+  onDeleteSelectionPixels: () => void;
   onSelectLayer: (id: string) => void;
   onAddLayer: () => void;
   onDeleteLayer: (id: string) => void;
@@ -104,6 +119,13 @@ const TOOLS: {
     icon: Pipette,
   },
   {
+    id: "select",
+    label: "영역 선택 (복사·붙여넣기)",
+    shortcut: "M",
+    description: "드래그로 픽셀 영역을 선택해 복사(Ctrl+C) · 붙여넣기(Ctrl+V)",
+    icon: SquareDashedMousePointer,
+  },
+  {
     id: "transform",
     label: "변형·보정",
     shortcut: "V",
@@ -139,6 +161,7 @@ const TOOL_OPTION_TITLES: Record<EditorTool, string> = {
   eraser: "지우개 도구 옵션 (E)",
   fill: "채우기 도구 옵션 (G)",
   picker: "스포이드 도구 옵션 (I)",
+  select: "영역 선택 · 복사 · 붙여넣기 (M)",
   transform: "변형 · 보정 도구 옵션 (V)",
   crop: "자르기 도구 옵션 (C)",
   image_import: "사진 픽셀화 옵션",
@@ -159,6 +182,8 @@ export const ToolPanel = memo(function ToolPanel({
   isSelectedModified,
   isFreeTransformActive,
   isCropActive,
+  selectionRect,
+  clipboardInfo,
   layers,
   activeLayerId,
   onSelectTool,
@@ -171,6 +196,12 @@ export const ToolPanel = memo(function ToolPanel({
   onOpenImageAdjust,
   onToggleFreeTransform,
   onToggleCrop,
+  onSelectAllPixels,
+  onClearSelection,
+  onCopySelection,
+  onCutSelection,
+  onPastePixels,
+  onDeleteSelectionPixels,
   onSelectLayer,
   onAddLayer,
   onDeleteLayer,
@@ -255,6 +286,8 @@ export const ToolPanel = memo(function ToolPanel({
                   }
                 }}
                 className={`mc-button flex items-center justify-between px-2 py-2 text-left transition-colors disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#22c55e] ${
+                  tool.id === "select" ? "col-span-2 " : ""
+                }${
                   isSelected
                     ? "border-[#22c55e] bg-[#22c55e]/15 text-emerald-200"
                     : "bg-[#222730] text-slate-200 hover:bg-[#2c3340]"
@@ -436,6 +469,105 @@ export const ToolPanel = memo(function ToolPanel({
           <p className="mb-2.5 border border-[#333a45] bg-[#14171d] px-2.5 py-1.5 text-[11px] text-slate-300">
             연결된 같은 색상 영역을 아래에서 선택한 색으로 한 번에 채웁니다.
           </p>
+        )}
+
+        {/* Select / Copy / Cut / Paste Controls */}
+        {activeTool === "select" && (
+          <div className="space-y-2">
+            <div className="border border-[#333a45] bg-[#14171d] px-2.5 py-2 text-[11px] leading-relaxed text-slate-300">
+              {selectionRect ? (
+                <div className="flex items-center justify-between font-mono text-sky-300">
+                  <span>
+                    선택 영역: X:{selectionRect.x}, Y:{selectionRect.y}
+                  </span>
+                  <span className="font-bold">
+                    {selectionRect.width}×{selectionRect.height} px
+                  </span>
+                </div>
+              ) : (
+                <span>
+                  캔버스를 드래그해 픽셀 영역을 선택하세요. 미선택 상태로 복사를 누르면
+                  전체 면을 복사합니다.
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                disabled={!selectedPath}
+                onClick={onSelectAllPixels}
+                className="mc-button bg-[#222730] py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-[#2c3340] disabled:opacity-40"
+              >
+                전체 선택 (Ctrl+A)
+              </button>
+              <button
+                type="button"
+                disabled={!selectedPath || !selectionRect}
+                onClick={onClearSelection}
+                className="mc-button bg-[#222730] py-1.5 text-[11px] text-slate-200 hover:bg-[#2c3340] disabled:opacity-40"
+              >
+                선택 해제 (Esc)
+              </button>
+              <button
+                type="button"
+                disabled={!selectedPath}
+                onClick={onCopySelection}
+                className="mc-button flex items-center justify-center gap-1 bg-[#222730] py-1.5 text-[11px] font-semibold text-sky-300 hover:bg-[#2c3340] disabled:opacity-40"
+              >
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>복사 (Ctrl+C)</span>
+              </button>
+              <button
+                type="button"
+                disabled={!selectedPath}
+                onClick={onCutSelection}
+                className="mc-button flex items-center justify-center gap-1 bg-[#222730] py-1.5 text-[11px] font-semibold text-amber-300 hover:bg-[#2c3340] disabled:opacity-40"
+              >
+                <Scissors className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>잘라내기 (Ctrl+X)</span>
+              </button>
+              <button
+                type="button"
+                disabled={!selectedPath || !clipboardInfo}
+                onClick={onPastePixels}
+                className="mc-button flex items-center justify-center gap-1 bg-[#222730] py-1.5 text-[11px] font-semibold text-emerald-300 hover:bg-[#2c3340] disabled:opacity-40"
+              >
+                <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>붙여넣기 (Ctrl+V)</span>
+              </button>
+              <button
+                type="button"
+                disabled={!selectedPath || !selectionRect}
+                onClick={onDeleteSelectionPixels}
+                className="mc-button flex items-center justify-center gap-1 bg-[#222730] py-1.5 text-[11px] font-semibold text-red-300 hover:bg-[#2c3340] disabled:opacity-40"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>영역 지우기 (Del)</span>
+              </button>
+            </div>
+
+            {clipboardInfo && (
+              <div className="flex items-center gap-2.5 border border-[#22c55e]/40 bg-[#111419] p-2">
+                <div className="h-10 w-10 shrink-0 overflow-hidden border border-[#333a45] alpha-checkerboard flex items-center justify-center">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={clipboardInfo.previewUrl}
+                    alt="복사된 픽셀 클립보드 미리보기"
+                    className="max-h-full max-w-full pixelated-canvas color-critical"
+                  />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-mono text-[10px] font-bold text-emerald-300">
+                    클립보드: {clipboardInfo.width}×{clipboardInfo.height} px
+                  </p>
+                  <p className="truncate text-[10px] text-slate-400">
+                    원본: {clipboardInfo.sourceName}
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
         )}
 
         {/* Picker Tool Quick Actions */}

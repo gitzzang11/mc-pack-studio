@@ -3,6 +3,7 @@ export type EditorTool =
   | "eraser"
   | "fill"
   | "picker"
+  | "select"
   | "transform"
   | "crop"
   | "image_import"
@@ -138,4 +139,20 @@ export interface ResourcePackMeta {
 export interface CursorPosition {
   x: number;
   y: number;
+}
+
+export interface PixelClipboardMeta {
+  width: number;
+  height: number;
+  previewUrl: string;
+  sourceName: string;
+}
+
+export interface FloatingPasteMeta {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  previewUrl: string;
+  targetPath: string;
 }

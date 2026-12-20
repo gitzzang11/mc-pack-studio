@@ -433,6 +433,9 @@ export function ResourcePackEditor() {
     livePreviewUrl,
     freeTransform,
     cropRect,
+    selectionRect,
+    clipboardInfo,
+    floatingPaste,
     undo,
     redo,
     applyTransform,
@@ -448,6 +451,16 @@ export function ResourcePackEditor() {
     updateCropRect,
     applyCrop,
     cancelCrop,
+    selectAllPixels,
+    clearSelection,
+    copySelection,
+    cutSelection,
+    deleteSelectionPixels,
+    pastePixels,
+    moveFloatingPaste,
+    nudgeFloatingPaste,
+    commitPaste,
+    cancelPaste,
     addLayer,
     deleteLayer,
     selectLayer,
@@ -486,7 +499,7 @@ export function ResourcePackEditor() {
     Math.min(512, Math.max(16, activeFaceResolution))
   );
 
-  // 단축키: B(펜), E(지우개), G(채우기), I(스포이드), Ctrl+Z(실행 취소), Ctrl+Y(다시 실행)
+  // 단축키: B(펜), E(지우개), G(채우기), I(스포이드), M(선택), Ctrl+C/X/V/A, Ctrl+Z/Y
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
@@ -516,15 +529,106 @@ export function ResourcePackEditor() {
         return;
       }
 
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c") {
+        if (selectedPath) {
+          event.preventDefault();
+          void copySelection();
+        }
+        return;
+      }
+
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "x") {
+        if (selectedPath) {
+          event.preventDefault();
+          void cutSelection();
+        }
+        return;
+      }
+
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "v") {
+        if (selectedPath) {
+          event.preventDefault();
+          void pastePixels();
+        }
+        return;
+      }
+
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+        if (selectedPath) {
+          event.preventDefault();
+          setActiveTool("select");
+          selectAllPixels();
+        }
+        return;
+      }
+
+      if (floatingPaste) {
+        const step = event.shiftKey ? 8 : 1;
+        if (event.key === "ArrowLeft") {
+          event.preventDefault();
+          nudgeFloatingPaste(-step, 0);
+          return;
+        }
+        if (event.key === "ArrowRight") {
+          event.preventDefault();
+          nudgeFloatingPaste(step, 0);
+          return;
+        }
+        if (event.key === "ArrowUp") {
+          event.preventDefault();
+          nudgeFloatingPaste(0, -step);
+          return;
+        }
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          nudgeFloatingPaste(0, step);
+          return;
+        }
+        if (event.key === "Enter") {
+          event.preventDefault();
+          void commitPaste(false);
+          return;
+        }
+        if (event.key === "Escape") {
+          event.preventDefault();
+          cancelPaste();
+          return;
+        }
+      }
+
+      if (
+        (event.key === "Delete" || event.key === "Backspace") &&
+        selectionRect &&
+        !cropRect &&
+        !freeTransform &&
+        !floatingPaste
+      ) {
+        event.preventDefault();
+        void deleteSelectionPixels();
+        return;
+      }
+
+      if (event.key === "Escape" && selectionRect && !cropRect && !freeTransform) {
+        event.preventDefault();
+        clearSelection();
+        return;
+      }
+
       const key = event.key.toLowerCase();
       if (key === "b") setActiveTool("pen");
       if (key === "e") setActiveTool("eraser");
       if (key === "g") setActiveTool("fill");
       if (key === "i") setActiveTool("picker");
+      if (key === "m") {
+        setActiveTool("select");
+        cancelFreeTransform();
+        cancelCrop();
+      }
       if (key === "v") setActiveTool("transform");
       if (key === "c") {
         setActiveTool("crop");
         cancelFreeTransform();
+        cancelPaste();
         startCrop();
       }
       if (event.key === "[") {
@@ -543,7 +647,28 @@ export function ResourcePackEditor() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [cancelFreeTransform, maxBrushSize, redo, startCrop, undo]);
+  }, [
+    cancelCrop,
+    cancelFreeTransform,
+    cancelPaste,
+    clearSelection,
+    commitPaste,
+    copySelection,
+    cropRect,
+    cutSelection,
+    deleteSelectionPixels,
+    floatingPaste,
+    freeTransform,
+    maxBrushSize,
+    nudgeFloatingPaste,
+    pastePixels,
+    redo,
+    selectAllPixels,
+    selectedPath,
+    selectionRect,
+    startCrop,
+    undo,
+  ]);
 
   const modifiedPaths = useMemo(
     () => new Set(modifiedTextures.keys()),
@@ -881,10 +1006,24 @@ export function ResourcePackEditor() {
           activeLayerId={activeLayerId}
           freeTransform={freeTransform}
           cropRect={cropRect}
+          selectionRect={selectionRect}
+          floatingPaste={floatingPaste}
+          hasClipboard={Boolean(clipboardInfo)}
           onViewModeChange={setPreferredBlockView}
           onZoomChange={handleZoomChange}
           onToggleGrid={handleToggleGrid}
           onToggleSheetGuide={handleToggleSheetGuide}
+          onCopySelection={() => {
+            void copySelection();
+          }}
+          onPastePixels={() => {
+            void pastePixels();
+          }}
+          onMoveFloatingPaste={moveFloatingPaste}
+          onCommitPaste={(asNewLayer) => {
+            void commitPaste(Boolean(asNewLayer));
+          }}
+          onCancelPaste={cancelPaste}
           onFreeTransformChange={updateFreeTransform}
           onApplyFreeTransform={() => {
             void applyFreeTransform();
@@ -920,12 +1059,15 @@ export function ResourcePackEditor() {
           isSelectedModified={selectedPath ? modifiedPaths.has(selectedPath) : false}
           isFreeTransformActive={Boolean(freeTransform)}
           isCropActive={Boolean(cropRect)}
+          selectionRect={selectionRect}
+          clipboardInfo={clipboardInfo}
           layers={layers}
           activeLayerId={activeLayerId}
           onSelectTool={(tool) => {
             setActiveTool(tool);
             if (tool === "crop") {
               cancelFreeTransform();
+              cancelPaste();
               startCrop();
             } else {
               cancelCrop();
@@ -949,6 +1091,7 @@ export function ResourcePackEditor() {
           onOpenImageAdjust={() => {
             cancelFreeTransform();
             cancelCrop();
+            cancelPaste();
             const snapshot = captureAdjustmentSource();
             if (snapshot) {
               setAdjustSource(snapshot);
@@ -956,11 +1099,27 @@ export function ResourcePackEditor() {
           }}
           onToggleFreeTransform={() => {
             cancelCrop();
+            cancelPaste();
             startFreeTransform();
           }}
           onToggleCrop={() => {
             cancelFreeTransform();
+            cancelPaste();
             startCrop();
+          }}
+          onSelectAllPixels={selectAllPixels}
+          onClearSelection={clearSelection}
+          onCopySelection={() => {
+            void copySelection();
+          }}
+          onCutSelection={() => {
+            void cutSelection();
+          }}
+          onPastePixels={() => {
+            void pastePixels();
+          }}
+          onDeleteSelectionPixels={() => {
+            void deleteSelectionPixels();
           }}
           onSelectLayer={(id) => {
             cancelFreeTransform();

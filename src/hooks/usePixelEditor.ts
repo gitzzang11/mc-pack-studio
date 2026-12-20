@@ -26,10 +26,12 @@ import {
   type CursorPosition,
   type EditorLayer,
   type EditorTool,
+  type FloatingPasteMeta,
   type ImageAdjustments,
   type ImageImportMode,
   type LayerMeta,
   type NetFaceSlot,
+  type PixelClipboardMeta,
   type SmartImageTransform,
 } from "@/types/editor";
 
@@ -243,6 +245,31 @@ export function usePixelEditor({
   const cropRectRef = useRef<CropRect | null>(null);
   const previewSyncTimerRef = useRef<number | null>(null);
 
+  const isSelectingRef = useRef(false);
+  const selectStartPixelRef = useRef<CursorPosition | null>(null);
+  const selectHadRectOnDownRef = useRef(false);
+  const selectSlotBoundsRef = useRef<{
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    slotPath: string;
+  } | null>(null);
+  const selectionStateRef = useRef<{
+    contextKey: string;
+    rect: CropRect;
+    slotPath?: string;
+  } | null>(null);
+  const clipboardCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const floatingPasteStateRef = useRef<{
+    contextKey: string;
+    x: number;
+    y: number;
+    canvas: HTMLCanvasElement;
+    previewUrl: string;
+    targetPath: string;
+  } | null>(null);
+
   const [canvasSize, setCanvasSize] = useState({ width: 16, height: 16 });
   const [netFaceSize, setNetFaceSize] = useState({ width: 16, height: 16 });
   const [netSlots, setNetSlots] = useState<NetFaceSlot[]>([]);
@@ -260,6 +287,20 @@ export function usePixelEditor({
     contextKey: string;
     rect: CropRect;
   } | null>(null);
+  const [selectionState, setSelectionState] = useState<{
+    contextKey: string;
+    rect: CropRect;
+    slotPath?: string;
+  } | null>(null);
+  const [clipboardInfo, setClipboardInfo] = useState<PixelClipboardMeta | null>(null);
+  const [floatingPasteState, setFloatingPasteState] = useState<{
+    contextKey: string;
+    x: number;
+    y: number;
+    canvas: HTMLCanvasElement;
+    previewUrl: string;
+    targetPath: string;
+  } | null>(null);
 
   const currentContextKey = `${selectedPath ?? ""}::${viewMode}`;
   const freeTransform =
@@ -270,6 +311,21 @@ export function usePixelEditor({
     cropState && cropState.contextKey === currentContextKey
       ? cropState.rect
       : null;
+  const selectionRect =
+    selectionState && selectionState.contextKey === currentContextKey
+      ? selectionState.rect
+      : null;
+  const floatingPaste: FloatingPasteMeta | null =
+    floatingPasteState && floatingPasteState.contextKey === currentContextKey
+      ? {
+          x: floatingPasteState.x,
+          y: floatingPasteState.y,
+          width: floatingPasteState.canvas.width,
+          height: floatingPasteState.canvas.height,
+          previewUrl: floatingPasteState.previewUrl,
+          targetPath: floatingPasteState.targetPath,
+        }
+      : null;
 
   useEffect(() => {
     freeTransformStateRef.current = freeTransform;
@@ -278,6 +334,20 @@ export function usePixelEditor({
   useEffect(() => {
     cropRectRef.current = cropRect;
   }, [cropRect]);
+
+  useEffect(() => {
+    selectionStateRef.current =
+      selectionState && selectionState.contextKey === currentContextKey
+        ? selectionState
+        : null;
+  }, [currentContextKey, selectionState]);
+
+  useEffect(() => {
+    floatingPasteStateRef.current =
+      floatingPasteState && floatingPasteState.contextKey === currentContextKey
+        ? floatingPasteState
+        : null;
+  }, [currentContextKey, floatingPasteState]);
 
   useEffect(() => {
     freeTransformSourceRef.current = null;
@@ -990,6 +1060,7 @@ export function usePixelEditor({
         isLoadingTexture ||
         freeTransformStateRef.current !== null ||
         cropRectRef.current !== null ||
+        floatingPasteStateRef.current !== null ||
         activeTool === "transform" ||
         activeTool === "crop" ||
         activeTool === "image_import" ||
@@ -1001,6 +1072,51 @@ export function usePixelEditor({
       const coords = getPixelCoordinates(event.clientX, event.clientY);
       if (!coords) return;
       reportCursor(coords);
+
+      if (activeTool === "select") {
+        let bounds: {
+          minX: number;
+          maxX: number;
+          minY: number;
+          maxY: number;
+          slotPath: string;
+        } | null = null;
+
+        if (viewMode === "net") {
+          const hit = resolveSlotAtNetPixel(coords.x, coords.y);
+          if (!hit) return;
+          const { width: fw, height: fh } = netFaceSizeRef.current;
+          bounds = {
+            minX: hit.slot.col * fw,
+            maxX: (hit.slot.col + 1) * fw - 1,
+            minY: hit.slot.row * fh,
+            maxY: (hit.slot.row + 1) * fh - 1,
+            slotPath: hit.slot.path,
+          };
+        } else {
+          const canvas = canvasRef.current;
+          if (!canvas || !selectedPath) return;
+          bounds = {
+            minX: 0,
+            maxX: canvas.width - 1,
+            minY: 0,
+            maxY: canvas.height - 1,
+            slotPath: selectedPath,
+          };
+        }
+
+        selectSlotBoundsRef.current = bounds;
+        selectHadRectOnDownRef.current = Boolean(selectionStateRef.current);
+        selectStartPixelRef.current = coords;
+        isSelectingRef.current = true;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        setSelectionState({
+          contextKey: currentContextKey,
+          rect: { x: coords.x, y: coords.y, width: 1, height: 1 },
+          slotPath: bounds.slotPath,
+        });
+        return;
+      }
 
       if (activeTool === "picker") {
         applyToolAtPixel(coords.x, coords.y);
@@ -1095,6 +1211,7 @@ export function usePixelEditor({
       captureNetBeforeSnapshots,
       commitNetTransaction,
       commitSingleSnapshot,
+      currentContextKey,
       getPixelCoordinates,
       isLoadingTexture,
       onError,
@@ -1110,6 +1227,43 @@ export function usePixelEditor({
 
   const handlePointerMove = useCallback(
     (event: React.PointerEvent<HTMLCanvasElement>) => {
+      if (isSelectingRef.current && activeTool === "select") {
+        const canvas = canvasRef.current;
+        const start = selectStartPixelRef.current;
+        const bounds = selectSlotBoundsRef.current;
+        if (!canvas || !start || !bounds) return;
+
+        const rect = canvas.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) return;
+
+        const rawX = Math.floor(
+          ((event.clientX - rect.left) / rect.width) * canvas.width
+        );
+        const rawY = Math.floor(
+          ((event.clientY - rect.top) / rect.height) * canvas.height
+        );
+        const cx = Math.max(bounds.minX, Math.min(bounds.maxX, rawX));
+        const cy = Math.max(bounds.minY, Math.min(bounds.maxY, rawY));
+        reportCursor({ x: cx, y: cy });
+
+        const minX = Math.min(start.x, cx);
+        const maxX = Math.max(start.x, cx);
+        const minY = Math.min(start.y, cy);
+        const maxY = Math.max(start.y, cy);
+
+        setSelectionState({
+          contextKey: currentContextKey,
+          rect: {
+            x: minX,
+            y: minY,
+            width: maxX - minX + 1,
+            height: maxY - minY + 1,
+          },
+          slotPath: bounds.slotPath,
+        });
+        return;
+      }
+
       const coords = getPixelCoordinates(event.clientX, event.clientY);
       reportCursor(coords);
 
@@ -1117,7 +1271,8 @@ export function usePixelEditor({
         !isDrawingRef.current ||
         !coords ||
         activeTool === "picker" ||
-        activeTool === "fill"
+        activeTool === "fill" ||
+        activeTool === "select"
       ) {
         return;
       }
@@ -1138,6 +1293,7 @@ export function usePixelEditor({
     },
     [
       activeTool,
+      currentContextKey,
       getPixelCoordinates,
       paintStrokePoints,
       reportCursor,
@@ -1146,6 +1302,27 @@ export function usePixelEditor({
   );
 
   const handlePointerUp = useCallback(() => {
+    if (isSelectingRef.current) {
+      isSelectingRef.current = false;
+      const start = selectStartPixelRef.current;
+      const cur = selectionStateRef.current;
+      selectStartPixelRef.current = null;
+      selectSlotBoundsRef.current = null;
+      if (
+        selectHadRectOnDownRef.current &&
+        start &&
+        cur &&
+        cur.rect.width === 1 &&
+        cur.rect.height === 1 &&
+        cur.rect.x === start.x &&
+        cur.rect.y === start.y
+      ) {
+        setSelectionState(null);
+      }
+      selectHadRectOnDownRef.current = false;
+      return;
+    }
+
     if (!isDrawingRef.current) return;
 
     isDrawingRef.current = false;
@@ -1162,7 +1339,7 @@ export function usePixelEditor({
   }, [commitNetTransaction, commitSingleSnapshot, viewMode]);
 
   const handlePointerLeave = useCallback(() => {
-    if (!isDrawingRef.current) {
+    if (!isDrawingRef.current && !isSelectingRef.current) {
       onCursorMove(null, null);
     }
   }, [onCursorMove]);
@@ -1595,6 +1772,8 @@ export function usePixelEditor({
 
       setFreeTransformState(null);
       setCropState(null);
+      setSelectionState(null);
+      setFloatingPasteState(null);
       syncLayerUiState(selectedPath);
       syncHistoryFlags();
       syncLivePreview();
@@ -1980,6 +2159,474 @@ export function usePixelEditor({
     onSuccess?.("이미지 위치·크기·회전 조정이 적용되었습니다.");
   }, [commitCurrentChange, isLoadingTexture, onSuccess, selectedPath]);
 
+  // --- Pixel Selection, Copy, Cut & Floating Paste ---
+
+  const resolveSelectionRegion = useCallback(() => {
+    if (!selectedPath) return null;
+
+    const currentSel = selectionStateRef.current;
+    if (viewMode === "net") {
+      const { width: fw, height: fh } = netFaceSizeRef.current;
+      const targetSlot =
+        (currentSel?.slotPath &&
+          netSlotsRef.current.find((s) => s.path === currentSel.slotPath)) ||
+        (currentSel
+          ? resolveSlotAtNetPixel(currentSel.rect.x, currentSel.rect.y)?.slot
+          : undefined) ||
+        netSlotsRef.current.find((s) => s.path === selectedPath) ||
+        netSlotsRef.current[0];
+
+      if (!targetSlot) return null;
+      const stack = layerStacksRef.current.get(targetSlot.path);
+      if (!stack) return null;
+
+      const bufH = isAnimatedStripDimensions(stack.width, stack.height)
+        ? stack.width
+        : stack.height;
+      const localX = currentSel
+        ? currentSel.rect.x - targetSlot.col * fw
+        : 0;
+      const localY = currentSel
+        ? currentSel.rect.y - targetSlot.row * fh
+        : 0;
+      const localW = currentSel ? currentSel.rect.width : fw;
+      const localH = currentSel ? currentSel.rect.height : fh;
+
+      const rx = Math.max(
+        0,
+        Math.min(stack.width - 1, Math.floor((localX / fw) * stack.width))
+      );
+      const ry = Math.max(
+        0,
+        Math.min(bufH - 1, Math.floor((localY / fh) * bufH))
+      );
+      const rw = Math.max(
+        1,
+        Math.min(stack.width - rx, Math.round((localW / fw) * stack.width))
+      );
+      const rh = Math.max(
+        1,
+        Math.min(bufH - ry, Math.round((localH / fh) * bufH))
+      );
+
+      return {
+        targetPath: targetSlot.path,
+        stack,
+        rx,
+        ry,
+        rw,
+        rh,
+        hasMarquee: Boolean(currentSel),
+      };
+    }
+
+    const stack = layerStacksRef.current.get(selectedPath);
+    if (!stack) return null;
+    const rx = currentSel
+      ? Math.max(0, Math.min(stack.width - 1, currentSel.rect.x))
+      : 0;
+    const ry = currentSel
+      ? Math.max(0, Math.min(stack.height - 1, currentSel.rect.y))
+      : 0;
+    const rw = currentSel
+      ? Math.max(1, Math.min(stack.width - rx, currentSel.rect.width))
+      : stack.width;
+    const rh = currentSel
+      ? Math.max(1, Math.min(stack.height - ry, currentSel.rect.height))
+      : stack.height;
+
+    return {
+      targetPath: selectedPath,
+      stack,
+      rx,
+      ry,
+      rw,
+      rh,
+      hasMarquee: Boolean(currentSel),
+    };
+  }, [selectedPath, viewMode, resolveSlotAtNetPixel]);
+
+  const selectAllPixels = useCallback(() => {
+    if (!selectedPath || isLoadingTexture) return;
+    if (viewMode === "net") {
+      const slot =
+        netSlotsRef.current.find((s) => s.path === selectedPath) ||
+        netSlotsRef.current[0];
+      if (!slot) return;
+      const { width: fw, height: fh } = netFaceSizeRef.current;
+      setSelectionState({
+        contextKey: currentContextKey,
+        rect: {
+          x: slot.col * fw,
+          y: slot.row * fh,
+          width: fw,
+          height: fh,
+        },
+        slotPath: slot.path,
+      });
+      onSuccess?.(`${slot.label} 전체(${fw}×${fh})를 선택했습니다.`);
+      return;
+    }
+
+    const stack = layerStacksRef.current.get(selectedPath);
+    if (!stack) return;
+    setSelectionState({
+      contextKey: currentContextKey,
+      rect: { x: 0, y: 0, width: stack.width, height: stack.height },
+      slotPath: selectedPath,
+    });
+    onSuccess?.(`캔버스 전체(${stack.width}×${stack.height})를 선택했습니다.`);
+  }, [currentContextKey, isLoadingTexture, onSuccess, selectedPath, viewMode]);
+
+  const clearSelection = useCallback(() => {
+    setSelectionState(null);
+  }, []);
+
+  const copySelection = useCallback(
+    async (options?: { cut?: boolean; merged?: boolean }): Promise<boolean> => {
+      if (!selectedPath || isLoadingTexture) return false;
+      const region = resolveSelectionRegion();
+      if (!region) return false;
+
+      const { targetPath, stack, rx, ry, rw, rh, hasMarquee } = region;
+      const activeLayer = stack.layers.find((l) => l.id === stack.activeId);
+
+      if (options?.cut && (!activeLayer || activeLayer.kind !== "raster" || !activeLayer.canvas)) {
+        onError?.(
+          "원본 이미지 레이어는 '픽셀화 적용' 후 잘라내기할 수 있습니다."
+        );
+        return false;
+      }
+
+      const clip = document.createElement("canvas");
+      clip.width = rw;
+      clip.height = rh;
+      const cCtx = clip.getContext("2d", { willReadFrequently: true });
+      if (!cCtx) return false;
+      cCtx.imageSmoothingEnabled = false;
+      cCtx.clearRect(0, 0, rw, rh);
+
+      let usedCompositeFallback = false;
+      if (
+        !options?.merged &&
+        activeLayer?.kind === "raster" &&
+        activeLayer.canvas
+      ) {
+        cCtx.drawImage(activeLayer.canvas, rx, ry, rw, rh, 0, 0, rw, rh);
+        if (!options?.cut && stack.layers.length > 1) {
+          const data = cCtx.getImageData(0, 0, rw, rh).data;
+          let hasOpaque = false;
+          for (let i = 3; i < data.length; i += 4) {
+            if (data[i] > 0) {
+              hasOpaque = true;
+              break;
+            }
+          }
+          if (!hasOpaque) {
+            const flat = renderFlattenedCanvasFromStack(stack);
+            cCtx.clearRect(0, 0, rw, rh);
+            cCtx.drawImage(flat, rx, ry, rw, rh, 0, 0, rw, rh);
+            usedCompositeFallback = true;
+          }
+        }
+      } else {
+        const flat = renderFlattenedCanvasFromStack(stack);
+        cCtx.drawImage(flat, rx, ry, rw, rh, 0, 0, rw, rh);
+      }
+
+      if (options?.cut && activeLayer?.kind === "raster" && activeLayer.canvas) {
+        if (viewMode === "net") captureNetBeforeSnapshots();
+        const lCtx = activeLayer.canvas.getContext("2d", {
+          willReadFrequently: true,
+        });
+        if (!lCtx) return false;
+        lCtx.clearRect(rx, ry, rw, rh);
+        await commitCurrentChange(targetPath);
+      }
+
+      const previewUrl = clip.toDataURL("image/png");
+      const sourceName =
+        targetPath.slice(targetPath.lastIndexOf("/") + 1) || "텍스처";
+      clipboardCanvasRef.current = clip;
+      setClipboardInfo({
+        width: rw,
+        height: rh,
+        previewUrl,
+        sourceName,
+      });
+
+      if (options?.cut) {
+        onSuccess?.(`선택 영역(${rw}×${rh} px)을 잘라냈습니다.`);
+      } else if (usedCompositeFallback) {
+        onSuccess?.(
+          `현재 레이어가 비어 있어 보이는 화면 기준으로 ${rw}×${rh} px를 복사했습니다.`
+        );
+      } else {
+        onSuccess?.(
+          `${hasMarquee ? "선택 영역" : "현재 텍스처"}(${rw}×${rh} px)을 복사했습니다. Ctrl+V로 붙여넣으세요.`
+        );
+      }
+      return true;
+    },
+    [
+      captureNetBeforeSnapshots,
+      commitCurrentChange,
+      isLoadingTexture,
+      onError,
+      onSuccess,
+      resolveSelectionRegion,
+      selectedPath,
+      viewMode,
+    ]
+  );
+
+  const cutSelection = useCallback(async (): Promise<boolean> => {
+    return copySelection({ cut: true });
+  }, [copySelection]);
+
+  const deleteSelectionPixels = useCallback(async (): Promise<boolean> => {
+    if (!selectedPath || isLoadingTexture || !selectionStateRef.current) {
+      return false;
+    }
+    const region = resolveSelectionRegion();
+    if (!region) return false;
+
+    const { targetPath, stack, rx, ry, rw, rh } = region;
+    const activeLayer = stack.layers.find((l) => l.id === stack.activeId);
+    if (!activeLayer || activeLayer.kind !== "raster" || !activeLayer.canvas) {
+      onError?.(
+        "원본 이미지 레이어는 '픽셀화 적용' 후 선택 영역을 삭제할 수 있습니다."
+      );
+      return false;
+    }
+
+    const lCtx = activeLayer.canvas.getContext("2d", {
+      willReadFrequently: true,
+    });
+    if (!lCtx) return false;
+
+    if (viewMode === "net") captureNetBeforeSnapshots();
+    lCtx.clearRect(rx, ry, rw, rh);
+    await commitCurrentChange(targetPath);
+    onSuccess?.(`선택 영역(${rw}×${rh} px) 픽셀을 지웠습니다.`);
+    return true;
+  }, [
+    captureNetBeforeSnapshots,
+    commitCurrentChange,
+    isLoadingTexture,
+    onError,
+    onSuccess,
+    resolveSelectionRegion,
+    selectedPath,
+    viewMode,
+  ]);
+
+  const stampFloatingPasteToLayer = useCallback(
+    async (
+      fp: {
+        x: number;
+        y: number;
+        canvas: HTMLCanvasElement;
+        targetPath: string;
+      },
+      asNewLayer = false
+    ) => {
+      if (!selectedPath) return;
+
+      let targetPath = fp.targetPath || selectedPath;
+      let tx = Math.round(fp.x);
+      let ty = Math.round(fp.y);
+      let pasteW = fp.canvas.width;
+      let pasteH = fp.canvas.height;
+
+      if (viewMode === "net") {
+        const { width: fw, height: fh } = netFaceSizeRef.current;
+        const centerX = fp.x + fp.canvas.width / 2;
+        const centerY = fp.y + fp.canvas.height / 2;
+        const hitSlot =
+          netSlotsRef.current.find(
+            (s) =>
+              centerX >= s.col * fw &&
+              centerX < (s.col + 1) * fw &&
+              centerY >= s.row * fh &&
+              centerY < (s.row + 1) * fh
+          ) ||
+          netSlotsRef.current.find((s) => s.path === targetPath) ||
+          netSlotsRef.current.find((s) => s.path === selectedPath);
+
+        if (!hitSlot) return;
+        targetPath = hitSlot.path;
+        const stack = layerStacksRef.current.get(targetPath);
+        if (!stack) return;
+        const bufH = isAnimatedStripDimensions(stack.width, stack.height)
+          ? stack.width
+          : stack.height;
+        const localX = fp.x - hitSlot.col * fw;
+        const localY = fp.y - hitSlot.row * fh;
+        tx = Math.round((localX / fw) * stack.width);
+        ty = Math.round((localY / fh) * bufH);
+        pasteW = Math.max(1, Math.round((fp.canvas.width / fw) * stack.width));
+        pasteH = Math.max(1, Math.round((fp.canvas.height / fh) * bufH));
+      }
+
+      const stack = layerStacksRef.current.get(targetPath);
+      if (!stack) return;
+
+      if (viewMode === "net") captureNetBeforeSnapshots();
+
+      const activeLayer = stack.layers.find((l) => l.id === stack.activeId);
+      if (
+        asNewLayer ||
+        !activeLayer ||
+        activeLayer.kind !== "raster" ||
+        !activeLayer.canvas
+      ) {
+        const off = document.createElement("canvas");
+        off.width = stack.width;
+        off.height = stack.height;
+        const oCtx = off.getContext("2d", { willReadFrequently: true });
+        if (!oCtx) return;
+        oCtx.imageSmoothingEnabled = false;
+        oCtx.drawImage(fp.canvas, tx, ty, pasteW, pasteH);
+
+        const newId = createLayerId();
+        const nextLayer: EditorLayer = {
+          id: newId,
+          name: `붙여넣기 (${fp.canvas.width}×${fp.canvas.height})`,
+          kind: "raster",
+          visible: true,
+          opacity: 1,
+          canvas: off,
+        };
+        const idx = stack.layers.findIndex((l) => l.id === stack.activeId);
+        const insertIdx = idx >= 0 ? idx + 1 : stack.layers.length;
+        stack.layers.splice(insertIdx, 0, nextLayer);
+        stack.activeId = newId;
+      } else {
+        const lCtx = activeLayer.canvas.getContext("2d", {
+          willReadFrequently: true,
+        });
+        if (!lCtx) return;
+        lCtx.imageSmoothingEnabled = false;
+        lCtx.drawImage(fp.canvas, tx, ty, pasteW, pasteH);
+      }
+
+      await commitCurrentChange(targetPath);
+    },
+    [captureNetBeforeSnapshots, commitCurrentChange, selectedPath, viewMode]
+  );
+
+  const pastePixels = useCallback(async () => {
+    if (!selectedPath || isLoadingTexture) return;
+    const clip = clipboardCanvasRef.current;
+    if (!clip) {
+      onError?.("복사된 픽셀이 없습니다. 먼저 영역 선택(M) 또는 Ctrl+C로 복사하세요.");
+      return;
+    }
+
+    if (floatingPasteStateRef.current) {
+      await stampFloatingPasteToLayer(floatingPasteStateRef.current, false);
+    }
+
+    const canvas = canvasRef.current;
+    const cw = canvas?.width ?? 16;
+    const ch = canvas?.height ?? 16;
+    const currentSel = selectionStateRef.current;
+
+    let initX = Math.max(0, Math.floor((cw - clip.width) / 2));
+    let initY = Math.max(0, Math.floor((ch - clip.height) / 2));
+    let targetPath = selectedPath;
+
+    if (viewMode === "net") {
+      const { width: fw, height: fh } = netFaceSizeRef.current;
+      const slot =
+        (currentSel?.slotPath &&
+          netSlotsRef.current.find((s) => s.path === currentSel.slotPath)) ||
+        netSlotsRef.current.find((s) => s.path === selectedPath) ||
+        netSlotsRef.current[0];
+      if (slot) {
+        targetPath = slot.path;
+        initX = currentSel
+          ? currentSel.rect.x
+          : slot.col * fw + Math.max(0, Math.floor((fw - clip.width) / 2));
+        initY = currentSel
+          ? currentSel.rect.y
+          : slot.row * fh + Math.max(0, Math.floor((fh - clip.height) / 2));
+      }
+    } else if (currentSel) {
+      initX = Math.max(0, Math.min(Math.max(0, cw - clip.width), currentSel.rect.x));
+      initY = Math.max(0, Math.min(Math.max(0, ch - clip.height), currentSel.rect.y));
+    }
+
+    const previewUrl = clip.toDataURL("image/png");
+    setFloatingPasteState({
+      contextKey: currentContextKey,
+      x: initX,
+      y: initY,
+      canvas: clip,
+      previewUrl,
+      targetPath,
+    });
+    onSuccess?.(
+      "붙여넣기 미리보기가 열렸습니다. 드래그/방향키로 위치를 맞춘 뒤 Enter 또는 '확정'을 누르세요."
+    );
+  }, [
+    currentContextKey,
+    isLoadingTexture,
+    onError,
+    onSuccess,
+    selectedPath,
+    stampFloatingPasteToLayer,
+    viewMode,
+  ]);
+
+  const moveFloatingPaste = useCallback(
+    (nextX: number, nextY: number) => {
+      setFloatingPasteState((prev) => {
+        if (!prev || prev.contextKey !== currentContextKey) return prev;
+        return {
+          ...prev,
+          x: Math.round(nextX),
+          y: Math.round(nextY),
+        };
+      });
+    },
+    [currentContextKey]
+  );
+
+  const nudgeFloatingPaste = useCallback(
+    (dx: number, dy: number) => {
+      setFloatingPasteState((prev) => {
+        if (!prev || prev.contextKey !== currentContextKey) return prev;
+        return {
+          ...prev,
+          x: prev.x + dx,
+          y: prev.y + dy,
+        };
+      });
+    },
+    [currentContextKey]
+  );
+
+  const commitPaste = useCallback(
+    async (asNewLayer = false) => {
+      const current = floatingPasteStateRef.current;
+      if (!current || isLoadingTexture) return;
+      await stampFloatingPasteToLayer(current, asNewLayer);
+      setFloatingPasteState(null);
+      onSuccess?.(
+        asNewLayer
+          ? `붙여넣은 픽셀(${current.canvas.width}×${current.canvas.height})을 새 레이어로 확정했습니다.`
+          : `붙여넣은 픽셀(${current.canvas.width}×${current.canvas.height})을 적용했습니다.`
+      );
+    },
+    [isLoadingTexture, onSuccess, stampFloatingPasteToLayer]
+  );
+
+  const cancelPaste = useCallback(() => {
+    setFloatingPasteState(null);
+  }, []);
+
   // --- Non-Destructive Crop for Smart Image OR Raster Crop ---
 
   const cancelCrop = useCallback(() => {
@@ -2308,6 +2955,9 @@ export function usePixelEditor({
     livePreviewUrl,
     freeTransform,
     cropRect,
+    selectionRect,
+    clipboardInfo,
+    floatingPaste,
     undo,
     redo,
     applyTransform,
@@ -2323,6 +2973,16 @@ export function usePixelEditor({
     updateCropRect,
     applyCrop,
     cancelCrop,
+    selectAllPixels,
+    clearSelection,
+    copySelection,
+    cutSelection,
+    deleteSelectionPixels,
+    pastePixels,
+    moveFloatingPaste,
+    nudgeFloatingPaste,
+    commitPaste,
+    cancelPaste,
     addLayer,
     deleteLayer,
     selectLayer,

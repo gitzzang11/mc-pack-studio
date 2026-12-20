@@ -21,6 +21,7 @@ const TOOL_NAMES: Record<EditorTool, string> = {
   eraser: "지우개 (Eraser)",
   fill: "채우기 (Fill)",
   picker: "스포이드 (Picker)",
+  select: "영역 선택 (Select)",
   transform: "변형 · 보정 (Transform)",
   crop: "자르기 (Crop)",
   image_import: "사진 픽셀화 (도트)",
