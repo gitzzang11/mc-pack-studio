@@ -479,6 +479,13 @@ export function ResourcePackEditor() {
     onError: handleEditorError,
   });
 
+  const activeFaceResolution =
+    activeViewMode === "net" ? netFaceSize.width : statusSize.width;
+  const maxBrushSize = Math.max(
+    32,
+    Math.min(512, Math.max(16, activeFaceResolution))
+  );
+
   // 단축키: B(펜), E(지우개), G(채우기), I(스포이드), Ctrl+Z(실행 취소), Ctrl+Y(다시 실행)
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -520,11 +527,23 @@ export function ResourcePackEditor() {
         cancelFreeTransform();
         startCrop();
       }
+      if (event.key === "[") {
+        setBrushSize((prev) => {
+          const step = prev > 64 ? 16 : prev > 16 ? 4 : 1;
+          return Math.max(1, prev - step);
+        });
+      }
+      if (event.key === "]") {
+        setBrushSize((prev) => {
+          const step = prev >= 64 ? 16 : prev >= 16 ? 4 : 1;
+          return Math.min(maxBrushSize, prev + step);
+        });
+      }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [cancelFreeTransform, redo, startCrop, undo]);
+  }, [cancelFreeTransform, maxBrushSize, redo, startCrop, undo]);
 
   const modifiedPaths = useMemo(
     () => new Set(modifiedTextures.keys()),
@@ -850,6 +869,8 @@ export function ResourcePackEditor() {
           netSlots={netSlots}
           netFaceSize={netFaceSize}
           activeTool={activeTool}
+          brushSize={brushSize}
+          cursorPos={cursorPos}
           zoom={activeZoom}
           showGrid={showGrid}
           showSheetGuide={showSheetGuide}
@@ -888,6 +909,7 @@ export function ResourcePackEditor() {
         <ToolPanel
           activeTool={activeTool}
           brushSize={brushSize}
+          maxBrushSize={maxBrushSize}
           activeColor={activeColor}
           recentColors={recentColors}
           livePreviewUrl={livePreviewUrl}

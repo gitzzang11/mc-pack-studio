@@ -235,6 +235,7 @@ export function usePixelEditor({
   const isDrawingRef = useRef(false);
   const lastPixelRef = useRef<CursorPosition | null>(null);
   const hasDrawnRef = useRef(false);
+  const lastDragPreviewAtRef = useRef(0);
 
   const freeTransformSourceRef = useRef<HTMLCanvasElement | null>(null);
   const freeTransformSmartOriginRef = useRef<SmartImageTransform | null>(null);
@@ -918,6 +919,70 @@ export function usePixelEditor({
     ]
   );
 
+  const paintStrokePoints = useCallback(
+    (points: CursorPosition[]) => {
+      if (points.length === 0 || (activeTool !== "pen" && activeTool !== "eraser")) {
+        return;
+      }
+
+      if (viewMode === "net") {
+        const touched = new Set<string>();
+        const { width: fw, height: fh } = netFaceSizeRef.current;
+
+        for (const pt of points) {
+          const hit = resolveSlotAtNetPixel(pt.x, pt.y);
+          if (!hit) continue;
+          const stack = layerStacksRef.current.get(hit.slot.path);
+          if (!stack) continue;
+          const target = resolveActiveRasterTarget(hit.slot.path);
+          if (!target) continue;
+          const lCtx = target.layerCanvas.getContext("2d", { willReadFrequently: true });
+          if (!lCtx) continue;
+
+          const bufH = isAnimatedStripDimensions(stack.width, stack.height)
+            ? stack.width
+            : stack.height;
+          const bx = Math.min(stack.width - 1, Math.floor((hit.localX / fw) * stack.width));
+          const by = Math.min(bufH - 1, Math.floor((hit.localY / fh) * bufH));
+          const scaledBrush = Math.max(1, Math.round(brushSize * (stack.width / fw)));
+          lCtx.imageSmoothingEnabled = false;
+          paintBrushAtPixel(lCtx, bx, by, scaledBrush, activeTool, activeColor);
+          netTouchedPathsRef.current.add(hit.slot.path);
+          touched.add(hit.slot.path);
+          hasDrawnRef.current = true;
+        }
+
+        for (const path of touched) {
+          renderStackToTargets(path);
+        }
+        return;
+      }
+
+      if (!selectedPath) return;
+      const target = resolveActiveRasterTarget(selectedPath);
+      if (!target) return;
+      const lCtx = target.layerCanvas.getContext("2d", { willReadFrequently: true });
+      if (!lCtx) return;
+
+      lCtx.imageSmoothingEnabled = false;
+      for (const pt of points) {
+        paintBrushAtPixel(lCtx, pt.x, pt.y, brushSize, activeTool, activeColor);
+      }
+      hasDrawnRef.current = true;
+      renderStackToTargets(selectedPath);
+    },
+    [
+      activeColor,
+      activeTool,
+      brushSize,
+      renderStackToTargets,
+      resolveActiveRasterTarget,
+      resolveSlotAtNetPixel,
+      selectedPath,
+      viewMode,
+    ]
+  );
+
   const handlePointerDown = useCallback(
     (event: React.PointerEvent<HTMLCanvasElement>) => {
       if (
@@ -1059,16 +1124,22 @@ export function usePixelEditor({
 
       const prev = lastPixelRef.current ?? coords;
       const linePixels = getLinePixels(prev, coords);
-      for (const point of linePixels) {
-        applyToolAtPixel(point.x, point.y);
-      }
+      paintStrokePoints(linePixels);
       lastPixelRef.current = coords;
-      syncLivePreview();
+
+      const now = performance.now();
+      const mainCanvas = canvasRef.current;
+      const isHd =
+        Math.max(mainCanvas?.width ?? 16, mainCanvas?.height ?? 16) >= 256;
+      if (!isHd || now - lastDragPreviewAtRef.current >= 90) {
+        lastDragPreviewAtRef.current = now;
+        syncLivePreview();
+      }
     },
     [
       activeTool,
-      applyToolAtPixel,
       getPixelCoordinates,
+      paintStrokePoints,
       reportCursor,
       syncLivePreview,
     ]

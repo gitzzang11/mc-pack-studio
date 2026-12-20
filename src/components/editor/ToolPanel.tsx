@@ -31,6 +31,7 @@ import type {
 interface ToolPanelProps {
   activeTool: EditorTool;
   brushSize: number;
+  maxBrushSize: number;
   activeColor: string;
   recentColors: string[];
   livePreviewUrl: string | null;
@@ -147,6 +148,7 @@ const TOOL_OPTION_TITLES: Record<EditorTool, string> = {
 export const ToolPanel = memo(function ToolPanel({
   activeTool,
   brushSize,
+  maxBrushSize,
   activeColor,
   recentColors,
   livePreviewUrl,
@@ -199,6 +201,13 @@ export const ToolPanel = memo(function ToolPanel({
     activeTool === "transform" ||
     activeTool === "image_import" ||
     activeTool === "image_add";
+
+  const quickBrushPresets = useMemo(() => {
+    if (maxBrushSize >= 512) return [1, 16, 64, 128] as const;
+    if (maxBrushSize >= 256) return [1, 8, 32, 64] as const;
+    if (maxBrushSize >= 64) return [1, 4, 16, 32] as const;
+    return BRUSH_SIZES;
+  }, [maxBrushSize]);
 
   return (
     <aside
@@ -313,36 +322,91 @@ export const ToolPanel = memo(function ToolPanel({
           )}
         </div>
 
-        {/* Pen / Eraser: Brush Size Selector */}
+        {/* Pen / Eraser: Flexible Brush Size (Slider + Exact Numeric Input + Resolution Presets) */}
         {showSizeControls && (
-          <div className="mb-2.5 flex items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold text-slate-300">
-              {activeTool === "eraser" ? "지우개 크기" : "브러시 크기"}
-            </span>
-            <div
-              role="group"
-              aria-label={activeTool === "eraser" ? "지우개 크기" : "브러시 크기"}
-              className="grid grid-cols-4 gap-1"
-            >
-              {BRUSH_SIZES.map((size) => {
-                const isSelected = brushSize === size;
-                return (
-                  <button
-                    key={size}
-                    type="button"
-                    aria-pressed={isSelected}
-                    onClick={() => onSelectBrushSize(size)}
-                    title={`${size}×${size}px`}
-                    className={`border px-2 py-1 font-mono text-[10px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#22c55e] ${
-                      isSelected
-                        ? "border-[#22c55e] bg-[#22c55e]/15 text-emerald-200"
-                        : "border-[#333a45] bg-[#222730] text-slate-300 hover:bg-[#2c3340]"
-                    }`}
-                  >
-                    {size}px
-                  </button>
-                );
-              })}
+          <div className="mb-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="brush-size-input"
+                className="text-[11px] font-semibold text-slate-300"
+              >
+                {activeTool === "eraser" ? "지우개 크기" : "브러시 크기"}
+              </label>
+              <div className="flex items-center gap-1">
+                <input
+                  id="brush-size-input"
+                  type="number"
+                  min={1}
+                  max={maxBrushSize}
+                  value={brushSize}
+                  aria-label={
+                    activeTool === "eraser"
+                      ? "지우개 픽셀 크기 입력"
+                      : "브러시 픽셀 크기 입력"
+                  }
+                  onChange={(event) => {
+                    const parsed = Number.parseInt(event.target.value, 10);
+                    if (Number.isFinite(parsed)) {
+                      onSelectBrushSize(
+                        Math.max(1, Math.min(maxBrushSize, parsed))
+                      );
+                    }
+                  }}
+                  className="w-16 border border-[#333a45] bg-[#0f1115] px-1.5 py-0.5 text-right font-mono text-xs text-emerald-300 focus:border-[#22c55e] focus:outline-none"
+                />
+                <span className="font-mono text-[11px] text-slate-400">px</span>
+              </div>
+            </div>
+
+            <input
+              id="brush-size-slider"
+              type="range"
+              min={1}
+              max={maxBrushSize}
+              value={Math.min(maxBrushSize, brushSize)}
+              aria-label={
+                activeTool === "eraser" ? "지우개 크기 슬라이더" : "브러시 크기 슬라이더"
+              }
+              onChange={(event) =>
+                onSelectBrushSize(
+                  Math.max(1, Math.min(maxBrushSize, Number(event.target.value)))
+                )
+              }
+              title={`1px ~ ${maxBrushSize}px 자유 조절 (단축키 [ / ])`}
+              className="h-1.5 w-full cursor-pointer accent-[#22c55e]"
+            />
+
+            <div className="flex items-center justify-between gap-2">
+              <div
+                role="group"
+                aria-label={
+                  activeTool === "eraser" ? "지우개 빠른 프리셋" : "브러시 빠른 프리셋"
+                }
+                className="grid flex-1 grid-cols-4 gap-1"
+              >
+                {quickBrushPresets.map((size) => {
+                  const isSelected = brushSize === size;
+                  return (
+                    <button
+                      key={size}
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => onSelectBrushSize(size)}
+                      title={`${size}×${size}px`}
+                      className={`border px-1.5 py-1 font-mono text-[10px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#22c55e] ${
+                        isSelected
+                          ? "border-[#22c55e] bg-[#22c55e]/15 text-emerald-200"
+                          : "border-[#333a45] bg-[#222730] text-slate-300 hover:bg-[#2c3340]"
+                      }`}
+                    >
+                      {size}px
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="shrink-0 font-mono text-[9px] text-slate-500">
+                [ / ]
+              </span>
             </div>
           </div>
         )}

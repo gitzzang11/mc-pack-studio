@@ -23,6 +23,7 @@ import {
   type CanvasViewMode,
   type CropAspectMode,
   type CropRect,
+  type CursorPosition,
   type EditorTool,
   type ImageAdjustments,
   type LayerMeta,
@@ -148,6 +149,8 @@ interface PixelCanvasAreaProps {
   netSlots: NetFaceSlot[];
   netFaceSize: { width: number; height: number };
   activeTool: EditorTool;
+  brushSize?: number;
+  cursorPos?: CursorPosition | null;
   zoom: number;
   showGrid: boolean;
   showSheetGuide?: boolean;
@@ -199,6 +202,8 @@ export function PixelCanvasArea({
   netSlots,
   netFaceSize,
   activeTool,
+  brushSize = 1,
+  cursorPos = null,
   zoom,
   showGrid,
   showSheetGuide = false,
@@ -1195,6 +1200,29 @@ export function PixelCanvasArea({
                   )}
                 </div>
               )}
+
+              {/* Brush Footprint Hover Preview */}
+              {(activeTool === "pen" || activeTool === "eraser") &&
+                cursorPos &&
+                !freeTransform &&
+                !cropRect &&
+                (() => {
+                  const size = Math.max(1, Math.round(brushSize));
+                  const offset = Math.floor((size - 1) / 2);
+                  return (
+                    <div
+                      data-testid="brush-cursor-preview"
+                      aria-hidden="true"
+                      className="pointer-events-none absolute border border-white/85 shadow-[0_0_0_1px_rgba(0,0,0,0.7)]"
+                      style={{
+                        left: `${(cursorPos.x - offset) * zoom}px`,
+                        top: `${(cursorPos.y - offset) * zoom}px`,
+                        width: `${Math.max(2, size * zoom)}px`,
+                        height: `${Math.max(2, size * zoom)}px`,
+                      }}
+                    />
+                  );
+                })()}
 
               {isLoadingTexture && (
                 <div className="absolute inset-0 flex items-center justify-center bg-black/55 font-mono text-xs text-slate-200">
