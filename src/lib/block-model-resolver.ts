@@ -213,8 +213,33 @@ function scoreCandidateModel(modelName: string, stem: string): number {
   let score = modelName.length;
   if (modelName === stem) score -= 1000;
   if (stem.startsWith(`${modelName}_`)) score -= 500;
-  if (/(wall|inventory|hanging|corner|outer|inner|top_open|open|powered|lit|on|pressed|extended)/i.test(modelName)) {
-    score += 40;
+  const penaltyTokens = [
+    "wall",
+    "inventory",
+    "hanging",
+    "corner",
+    "outer",
+    "inner",
+    "top_open",
+    "open",
+    "powered",
+    "lit",
+    "locked",
+    "subtract",
+    "post",
+    "noside",
+    "alt",
+    "up",
+    "pressed",
+    "extended",
+    "on",
+    "off",
+  ];
+  for (const token of penaltyTokens) {
+    const tokenRe = new RegExp(`(^|_)${token}($|_|\\d)`, "i");
+    if (tokenRe.test(modelName) && !tokenRe.test(stem)) {
+      score += 45;
+    }
   }
   if (/(slab|stairs|fence|button|pressure_plate|trapdoor)/i.test(modelName) && !stem.includes(modelName)) {
     score += 60;
@@ -233,7 +258,51 @@ async function findModelForTexture(
   const fileName = selectedPath.slice(selectedPath.lastIndexOf("/") + 1);
   const stem = fileName.replace(/\.png$/i, "");
 
+  // 유리판 상단(_pane_top) 선택 시 2x2 기둥(_post) 대신 실제 서 있는 유리판(2x16x16) 모델로 구성
+  const paneTopMatch = stem.match(/^(.+)_pane_top$/i);
+  if (paneTopMatch) {
+    const baseGlass = paneTopMatch[1];
+    const paneTexPath = `${TEXTURE_PREFIX}block/${baseGlass}.png`;
+    if (zip.file(paneTexPath)) {
+      return {
+        modelName: `${baseGlass}_pane`,
+        textures: {
+          pane: `block/${baseGlass}`,
+          edge: `block/${stem}`,
+        },
+        elements: [
+          {
+            from: [0, 0, 7],
+            to: [16, 16, 9],
+            faces: {
+              north: { uv: [0, 0, 16, 16], texture: "#pane" },
+              south: { uv: [0, 0, 16, 16], texture: "#pane" },
+              up: { uv: [7, 0, 9, 16], texture: "#edge", rotation: 90 },
+              down: { uv: [7, 0, 9, 16], texture: "#edge", rotation: 90 },
+              west: { uv: [7, 0, 9, 16], texture: "#edge" },
+              east: { uv: [7, 0, 9, 16], texture: "#edge" },
+            },
+          },
+        ],
+      };
+    }
+  }
+
+  const explicitAliasCandidates: string[] = [];
+  if (stem === "redstone_dust_line0") {
+    explicitAliasCandidates.push("redstone_dust_side0");
+  } else if (stem === "redstone_dust_line1") {
+    explicitAliasCandidates.push("redstone_dust_side1");
+  } else if (stem === "redstone_dust_overlay") {
+    explicitAliasCandidates.push("redstone_dust_dot");
+  } else if (stem === "repeater") {
+    explicitAliasCandidates.push("repeater_1tick");
+  } else if (stem === "repeater_on") {
+    explicitAliasCandidates.push("repeater_1tick_on");
+  }
+
   const strippedCandidates = [
+    ...explicitAliasCandidates,
     stem,
     stem.replace(/_(side_overlay|side|top|bottom|front|back|end|on|off|lit|overlay|open)$/i, ""),
     stem.replace(/_(front_on|top_sticky|top_open)$/i, ""),
@@ -445,6 +514,9 @@ function applyElementRotation(
 }
 
 function getBiomeTintRgb(texturePath: string): [number, number, number] {
+  if (/redstone_dust/i.test(texturePath)) {
+    return [0.95, 0.08, 0.04]; // Powered Redstone Wire Red
+  }
   if (/water_(still|flow)/i.test(texturePath)) {
     return [0.247, 0.463, 0.894]; // #3f76e4 Minecraft Plains Water
   }
@@ -509,6 +581,18 @@ export async function resolveBlockModelGeometry(
   const filteredElements =
     modelName === "grass_block" && elements.length > 1 ? [elements[0]] : elements;
 
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const el of filteredElements) {
+    minY = Math.min(minY, el.from[1], el.to[1]);
+    maxY = Math.max(maxY, el.from[1], el.to[1]);
+  }
+  // 레드스톤 가루·레일·양탄자처럼 바닥에 납작하게 붙은 모델(높이 <= 2.5px)은 미리보기 중앙 높이로 올려 가독성 개선
+  const flatYShift =
+    Number.isFinite(minY) && maxY <= 3 && maxY - minY <= 2.5
+      ? (7 - (minY + maxY) * 0.5) / 16
+      : 0;
+
   const rawQuads: {
     corners: ResolvedModelQuad["corners"];
     uvs: ResolvedModelQuad["uvs"];
@@ -519,8 +603,13 @@ export async function resolveBlockModelGeometry(
   const neededTextures = new Set<string>();
   let hasBiomeTint = false;
 
-  for (const el of filteredElements) {
+  for (let elIdx = 0; elIdx < filteredElements.length; elIdx++) {
+    const el = filteredElements[elIdx];
+    const isZeroX = Math.abs(el.from[0] - el.to[0]) < 1e-4;
+    const isZeroY = Math.abs(el.from[1] - el.to[1]) < 1e-4;
+    const isZeroZ = Math.abs(el.from[2] - el.to[2]) < 1e-4;
     const dirs = Object.keys(el.faces) as ModelFaceDir[];
+
     for (const dir of dirs) {
       const faceDef = el.faces[dir];
       if (!faceDef) continue;
@@ -530,11 +619,26 @@ export async function resolveBlockModelGeometry(
       neededTextures.add(texturePath);
 
       const rawCorners = getFaceCorners(dir, el.from, el.to);
+      // 0-두께 양면 평면(레드스톤 가루 등)이나 동일 위치 중첩 레이어의 Z-fighting 깨짐 방지를 위한 미세 오프셋
+      const bias = (0.025 + elIdx * 0.02) / 16;
+      const offsetVec: [number, number, number] = [
+        isZeroX && dir === "east" ? bias : isZeroX && dir === "west" ? -bias : 0,
+        (isZeroY && dir === "up" ? bias : isZeroY && dir === "down" ? -bias : 0) +
+          flatYShift,
+        isZeroZ && dir === "south" ? bias : isZeroZ && dir === "north" ? -bias : 0,
+      ];
+
+      const shiftPt = (p: [number, number, number]): [number, number, number] => [
+        p[0] + offsetVec[0],
+        p[1] + offsetVec[1],
+        p[2] + offsetVec[2],
+      ];
+
       const corners: ResolvedModelQuad["corners"] = [
-        applyElementRotation(rawCorners[0], el.rotation),
-        applyElementRotation(rawCorners[1], el.rotation),
-        applyElementRotation(rawCorners[2], el.rotation),
-        applyElementRotation(rawCorners[3], el.rotation),
+        shiftPt(applyElementRotation(rawCorners[0], el.rotation)),
+        shiftPt(applyElementRotation(rawCorners[1], el.rotation)),
+        shiftPt(applyElementRotation(rawCorners[2], el.rotation)),
+        shiftPt(applyElementRotation(rawCorners[3], el.rotation)),
       ];
 
       const uv = faceDef.uv ?? getDefaultFaceUv(dir, el.from, el.to);

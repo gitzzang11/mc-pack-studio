@@ -364,7 +364,11 @@ export function LivePreviewPanel({
                 }`}
               >
                 <Leaf className="h-3 w-3" aria-hidden="true" />
-                <span>바이옴</span>
+                <span>
+                  {selectedPath && /redstone_dust/i.test(selectedPath)
+                    ? "색조"
+                    : "바이옴"}
+                </span>
               </button>
             )}
 
@@ -504,7 +508,11 @@ export function LivePreviewPanel({
                     }`}
                   >
                     <Leaf className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>바이옴</span>
+                    <span>
+                      {selectedPath && /redstone_dust/i.test(selectedPath)
+                        ? "색조"
+                        : "바이옴"}
+                    </span>
                   </button>
                 )}
 

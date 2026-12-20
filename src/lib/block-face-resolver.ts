@@ -235,9 +235,15 @@ export function resolveBlockFacePaths(
   }
 
   // 일반 접미사 자동 매칭 (_top, _bottom, _front, _back, _side, _end)
-  const side = pick([`${base}_side`, base], selectedPath);
-  const top = pick([`${base}_top`, `${base}_end`], side);
-  const bottom = pick([`${base}_bottom`, `${base}_end`], top);
+  // _on / _off / _lit / _unlit 상태 텍스처(예: redstone_lamp_on, repeater_on, redstone_torch_off)는
+  // 전용 _side/_top이 없으면 반대 상태(redstone_lamp)로 덮이지 않고 현재 선택한 상태 텍스처를 그대로 사용
+  const isStateVariant = /_(on|off|lit|unlit)$/i.test(stem);
+  const side = pick(
+    isStateVariant ? [`${stem}_side`, `${base}_side`] : [`${base}_side`, base],
+    selectedPath
+  );
+  const top = pick([`${stem}_top`, `${base}_top`, `${base}_end`], side);
+  const bottom = pick([`${stem}_bottom`, `${base}_bottom`, `${base}_end`], top);
   const front = stem.includes("_front")
     ? selectedPath
     : pick([`${base}_front`], side);

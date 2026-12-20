@@ -48,7 +48,7 @@ const BLOCK_FRAG_SHADER = `
   varying vec2 vTexCoord;
   void main() {
     vec4 tex = texture2D(uSampler, vTexCoord);
-    if (tex.a < 0.1) discard;
+    if (tex.a < 0.02) discard;
     gl_FragColor = vec4(tex.rgb * uShade * uTint, tex.a);
   }
 `;
@@ -170,6 +170,25 @@ function createMvpMatrix(
   ]);
 
   return multiplyMat4(proj, multiplyMat4(trans, multiplyMat4(rotX, rotY)));
+}
+
+function hasPartialAlpha(img: HTMLImageElement): boolean {
+  const w = Math.min(64, img.naturalWidth || img.width || 0);
+  const h = Math.min(64, img.naturalHeight || img.height || 0);
+  if (w <= 0 || h <= 0) return false;
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return false;
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(img, 0, 0, w, h);
+  const data = ctx.getImageData(0, 0, w, h).data;
+  for (let i = 3; i < data.length; i += 4) {
+    const a = data[i];
+    if (a >= 8 && a <= 245) return true;
+  }
+  return false;
 }
 
 function uploadTextureForPreview(
@@ -370,10 +389,14 @@ export function Voxel3DPreview({
       programToDispose = program;
 
       const glTextures = new Map<string, WebGLTexture>();
+      const translucentPaths = new Set<string>();
       for (const [path, img] of texturesMap.entries()) {
         const tex = uploadTextureForPreview(gl, img);
         texturesToDispose.push(tex);
         glTextures.set(path, tex);
+        if (hasPartialAlpha(img)) {
+          translucentPaths.add(path);
+        }
       }
 
       const fallbackTex = Array.from(glTextures.values())[0];
@@ -401,6 +424,10 @@ export function Voxel3DPreview({
           tex: glTextures.get(quad.texturePath) ?? fallbackTex,
           shade: quad.shade,
           tint: quad.tint,
+          isTranslucent: translucentPaths.has(quad.texturePath),
+          cx: (p0[0] + p1[0] + p2[0] + p3[0]) * 0.25,
+          cy: (p0[1] + p1[1] + p2[1] + p3[1]) * 0.25,
+          cz: (p0[2] + p1[2] + p2[2] + p3[2]) * 0.25,
         };
       });
 
@@ -426,7 +453,8 @@ export function Voxel3DPreview({
 
         const useBiomeTint = biomeTintRef.current;
         const stride = 5 * 4;
-        for (const quad of preparedQuads) {
+
+        const drawQuadItem = (quad: (typeof preparedQuads)[number]) => {
           gl.bindBuffer(gl.ARRAY_BUFFER, quad.buf);
           gl.enableVertexAttribArray(posLoc);
           gl.vertexAttribPointer(posLoc, 3, gl.FLOAT, false, stride, 0);
@@ -442,6 +470,44 @@ export function Voxel3DPreview({
             gl.uniform3f(tintLoc, 1.0, 1.0, 1.0);
           }
           gl.drawArrays(gl.TRIANGLES, 0, 6);
+        };
+
+        const opaqueQuads: (typeof preparedQuads)[number][] = [];
+        const translucentQuads: { quad: (typeof preparedQuads)[number]; ndcZ: number }[] = [];
+
+        for (const quad of preparedQuads) {
+          if (!quad.isTranslucent) {
+            opaqueQuads.push(quad);
+          } else {
+            const clipZ =
+              mvp[2] * quad.cx + mvp[6] * quad.cy + mvp[10] * quad.cz + mvp[14];
+            const clipW =
+              mvp[3] * quad.cx + mvp[7] * quad.cy + mvp[11] * quad.cz + mvp[15];
+            const ndcZ = Math.abs(clipW) > 1e-5 ? clipZ / clipW : clipZ;
+            translucentQuads.push({ quad, ndcZ });
+          }
+        }
+
+        // 1) 불투명 / 컷아웃 면 먼저 depth write 활성화로 렌더링
+        gl.depthMask(true);
+        gl.blendFuncSeparate(
+          gl.SRC_ALPHA,
+          gl.ONE_MINUS_SRC_ALPHA,
+          gl.ONE,
+          gl.ONE_MINUS_SRC_ALPHA
+        );
+        for (const quad of opaqueQuads) {
+          drawQuadItem(quad);
+        }
+
+        // 2) 색유리 등 반투명 면은 뒤 -> 앞 순으로 정렬해 뒷면 소실/깨짐 방지
+        if (translucentQuads.length > 0) {
+          translucentQuads.sort((a, b) => b.ndcZ - a.ndcZ);
+          gl.depthMask(false);
+          for (const item of translucentQuads) {
+            drawQuadItem(item.quad);
+          }
+          gl.depthMask(true);
         }
       };
 
