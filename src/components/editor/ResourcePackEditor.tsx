@@ -54,6 +54,43 @@ function collectTexturePaths(
   return out;
 }
 
+function findVanillaReferenceEntry(
+  vanillaZip: JSZip | null,
+  selectedPath: string
+): JSZip.JSZipObject | null {
+  if (!vanillaZip) return null;
+  const direct = vanillaZip.file(selectedPath);
+  if (direct) return direct;
+
+  // 구버전(1.8~1.12 blocks/items) 및 방어구 경로(models/armor <-> entity/equipment) 호환 매핑
+  const normalizedBlockItem = selectedPath
+    .replace("/textures/blocks/", "/textures/block/")
+    .replace("/textures/items/", "/textures/item/");
+  if (normalizedBlockItem !== selectedPath) {
+    const found = vanillaZip.file(normalizedBlockItem);
+    if (found) return found;
+  }
+
+  const armorMatch = selectedPath.match(
+    /\/models\/armor\/([^/]+)_layer_([12])\.png$/i
+  );
+  if (armorMatch) {
+    const rawMat = armorMatch[1].toLowerCase();
+    const eqMat =
+      rawMat === "golden"
+        ? "gold"
+        : rawMat === "turtle"
+          ? "turtle_scute"
+          : rawMat;
+    const folder = armorMatch[2] === "2" ? "humanoid_leggings" : "humanoid";
+    return vanillaZip.file(
+      `assets/minecraft/textures/entity/equipment/${folder}/${eqMat}.png`
+    );
+  }
+
+  return null;
+}
+
 export function ResourcePackEditor() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const thumbUrlsRef = useRef<Map<string, string>>(new Map());
@@ -61,6 +98,9 @@ export function ResourcePackEditor() {
   const zipRef = useRef<JSZip | null>(null);
 
   const [zipInstance, setZipInstance] = useState<JSZip | null>(null);
+  const [vanillaZipInstance, setVanillaZipInstance] = useState<JSZip | null>(
+    null
+  );
   const [packMeta, setPackMeta] = useState<ResourcePackMeta | null>(null);
   const [isDefaultPack, setIsDefaultPack] = useState(true);
   const [vanillaVersion, setVanillaVersion] = useState("1.21.4");
@@ -200,6 +240,7 @@ export function ResourcePackEditor() {
 
         setVanillaVersion(vanilla.version);
         setAvailableVanillaVersions(vanilla.availableVersions);
+        setVanillaZipInstance(vanilla.zip);
         applyLoadedPack(
           vanilla.zip,
           vanilla.meta,
@@ -251,6 +292,7 @@ export function ResourcePackEditor() {
         }
         setVanillaVersion(vanilla.version);
         setAvailableVanillaVersions(vanilla.availableVersions);
+        setVanillaZipInstance(vanilla.zip);
         applyLoadedPack(
           vanilla.zip,
           vanilla.meta,
@@ -669,7 +711,10 @@ export function ResourcePackEditor() {
     if (!zipInstance || !selectedPath) return;
 
     let cancelled = false;
-    const entry = zipInstance.file(selectedPath);
+    // 수정된 커스텀 팩을 불러와도 시트 가이드는 바닐라 원본 형태를 기준으로 표시 (바닐라에 없는 파일만 현재 팩 폴백)
+    const entry =
+      findVanillaReferenceEntry(vanillaZipInstance, selectedPath) ??
+      zipInstance.file(selectedPath);
     if (!entry) return;
 
     void (async () => {
@@ -701,7 +746,7 @@ export function ResourcePackEditor() {
     return () => {
       cancelled = true;
     };
-  }, [selectedPath, zipInstance]);
+  }, [selectedPath, vanillaZipInstance, zipInstance]);
 
   const activeSheetGuide =
     sheetGuideState && sheetGuideState.path === selectedPath

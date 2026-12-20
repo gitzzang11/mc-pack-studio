@@ -844,7 +844,7 @@ export function PixelCanvasArea({
               disabled={!selectedPath}
               onClick={onToggleSheetGuide}
               aria-pressed={showSheetGuide}
-              title="원래 시트의 윤곽선과 UV 부위 가이드 표시/숨김"
+              title="바닐라 원본 시트의 윤곽선과 UV 부위 가이드 표시/숨김"
               className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap border px-2 py-1 text-xs font-medium transition-colors disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#38bdf8] ${
                 showSheetGuide
                   ? "border-[#38bdf8] bg-[#38bdf8]/15 text-sky-300"
