@@ -307,6 +307,9 @@ export function transformCanvasPixels(
   return { width: canvas.width, height: canvas.height };
 }
 
+/** 주요 브라우저가 지원하는 캔버스 한 변의 최대 길이 */
+export const MAX_CANVAS_SIDE = 16384;
+
 /**
  * 캔버스를 지정된 가로 해상도(16, 32, 64, 128, 256, 512, 1024)로 무보간(Nearest-Neighbor) 리사이즈합니다.
  */
@@ -319,7 +322,7 @@ export function resizeCanvasPixels(
   const safeWidth = Math.max(1, Math.min(1024, Math.round(targetWidth)));
   const safeHeight = Math.max(
     1,
-    Math.min(4096, Math.round((srcHeight / srcWidth) * safeWidth))
+    Math.min(MAX_CANVAS_SIDE, Math.round((srcHeight / srcWidth) * safeWidth))
   );
 
   if (srcWidth === safeWidth && srcHeight === safeHeight) {
@@ -686,18 +689,26 @@ export function renderSmartImageLayerToCtx(
   if (transform.rotation !== 0) {
     ctx.rotate((transform.rotation * Math.PI) / 180);
   }
-  ctx.scale(transform.scale, transform.scale);
+  ctx.scale(
+    transform.scale * (transform.flipX ? -1 : 1),
+    transform.scale * (transform.flipY ? -1 : 1)
+  );
   ctx.drawImage(sourceImage, sx, sy, sw, sh, -drawW / 2, -drawH / 2, drawW, drawH);
   ctx.restore();
 }
 
 /**
- * 다중 레이어(Raster + Smart Image)를 아래에서 위로 순서대로 대상 캔버스에 합성 렌더링
+ * 다중 레이어(Raster + Smart Image)를 아래에서 위로 순서대로 대상 캔버스에 합성 렌더링.
+ * region을 주면 그 사각형 안만 다시 그립니다.
  */
 export function compositeLayersToCanvas(
   layers: readonly EditorLayer[],
   target: HTMLCanvasElement,
-  options?: { includeSmart?: boolean; forcePixelated?: boolean }
+  options?: {
+    includeSmart?: boolean;
+    forcePixelated?: boolean;
+    region?: CropRect;
+  }
 ): void {
   const ctx = target.getContext("2d", { willReadFrequently: true });
   if (!ctx || target.width <= 0 || target.height <= 0) return;
@@ -705,6 +716,13 @@ export function compositeLayersToCanvas(
   const includeSmart = options?.includeSmart ?? true;
   const forcePixelated = options?.forcePixelated ?? true;
 
+  const region = options?.region;
+  ctx.save();
+  if (region) {
+    ctx.beginPath();
+    ctx.rect(region.x, region.y, region.width, region.height);
+    ctx.clip();
+  }
   ctx.clearRect(0, 0, target.width, target.height);
 
   for (const layer of layers) {
@@ -733,4 +751,5 @@ export function compositeLayersToCanvas(
       );
     }
   }
+  ctx.restore();
 }

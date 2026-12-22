@@ -22,6 +22,9 @@ import {
 import type { FileTreeNode, PackFilter, SidebarBrowseMode } from "@/types/editor";
 
 interface FileTreeSidebarProps {
+  isDrawerOpen: boolean;
+  hasLoadFailed: boolean;
+  onRetryLoad: () => void;
   tree: FileTreeNode[];
   catalogItems: TextureCatalogItem[];
   catalogMap: Map<string, TextureCatalogItem>;
@@ -226,7 +229,7 @@ interface TreeItemProps {
   modifiedPaths: Set<string>;
   thumbnailUrls: Map<string, string>;
   catalogMap: Map<string, TextureCatalogItem>;
-  forceExpandAll: boolean;
+  defaultExpandAll: boolean;
   onSelectFile: (node: FileTreeNode) => void;
   onRequestThumbnail: (path: string) => void;
 }
@@ -238,12 +241,13 @@ function TreeItem({
   modifiedPaths,
   thumbnailUrls,
   catalogMap,
-  forceExpandAll,
+  defaultExpandAll,
   onSelectFile,
   onRequestThumbnail,
 }: TreeItemProps) {
-  const [isExpanded, setIsExpanded] = useState(
+  const [expanded, setExpanded] = useState(
     () =>
+      defaultExpandAll ||
       depth < 3 ||
       (selectedPath ? selectedPath.startsWith(`${node.path}/`) : false)
   );
@@ -252,14 +256,13 @@ function TreeItem({
   const isModified = modifiedPaths.has(node.path);
 
   if (node.isDirectory) {
-    const expanded = forceExpandAll ? true : isExpanded;
     const displayFolderName = FOLDER_KO_LABELS[node.name] ?? node.name;
 
     return (
       <li>
         <button
           type="button"
-          onClick={() => setIsExpanded((prev) => !prev)}
+          onClick={() => setExpanded((prev) => !prev)}
           aria-expanded={expanded}
           style={{ paddingLeft: `${depth * 12 + 8}px` }}
           className="flex w-full items-center gap-1.5 py-1.5 pr-2 text-left text-xs text-slate-300 hover:bg-[#222730] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#22c55e]"
@@ -288,7 +291,7 @@ function TreeItem({
                 modifiedPaths={modifiedPaths}
                 thumbnailUrls={thumbnailUrls}
                 catalogMap={catalogMap}
-                forceExpandAll={forceExpandAll}
+                defaultExpandAll={defaultExpandAll}
                 onSelectFile={onSelectFile}
                 onRequestThumbnail={onRequestThumbnail}
               />
@@ -345,7 +348,6 @@ interface CategoryGroupSectionProps {
   label: string;
   items: TextureCatalogItem[];
   defaultOpen: boolean;
-  forceExpand: boolean;
   selectedPath: string | null;
   modifiedPaths: Set<string>;
   thumbnailUrls: Map<string, string>;
@@ -357,21 +359,19 @@ function CategoryGroupSection({
   label,
   items,
   defaultOpen,
-  forceExpand,
   selectedPath,
   modifiedPaths,
   thumbnailUrls,
   onSelectTexturePath,
   onRequestThumbnail,
 }: CategoryGroupSectionProps) {
-  const [isOpen, setIsOpen] = useState(defaultOpen);
-  const expanded = forceExpand ? true : isOpen;
+  const [expanded, setExpanded] = useState(defaultOpen);
 
   return (
     <section className="border-b border-[#252a34]">
       <button
         type="button"
-        onClick={() => setIsOpen((prev) => !prev)}
+        onClick={() => setExpanded((prev) => !prev)}
         aria-expanded={expanded}
         className="flex w-full items-center justify-between bg-[#14171d] px-3 py-1.5 text-left text-xs font-semibold text-slate-200 hover:bg-[#1e232c]"
       >
@@ -412,6 +412,9 @@ function CategoryGroupSection({
 }
 
 export const FileTreeSidebar = memo(function FileTreeSidebar({
+  isDrawerOpen,
+  hasLoadFailed,
+  onRetryLoad,
   tree,
   catalogItems,
   catalogMap,
@@ -512,10 +515,11 @@ export const FileTreeSidebar = memo(function FileTreeSidebar({
     ]
   );
 
-  const forceExpandAll =
-    searchQuery.trim().length > 0 ||
-    activeFilter !== "all" ||
-    activeSubCategory !== "all";
+  const isSearching = searchQuery.trim().length > 0;
+  const defaultExpandAll =
+    isSearching || activeFilter !== "all" || activeSubCategory !== "all";
+  // 필터가 바뀌면 기본 펼침 상태로 다시 시작하고, 그 안에서는 사용자가 접은 상태를 유지
+  const listKey = `${packKey}:${activeFilter}:${activeSubCategory}:${isSearching}`;
 
   const handleDragOver = (event: React.DragEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -540,7 +544,9 @@ export const FileTreeSidebar = memo(function FileTreeSidebar({
   return (
     <aside
       aria-label="리소스팩 텍스처 브라우저"
-      className="flex w-80 shrink-0 flex-col border-r-2 border-[#333a45] bg-[#181b21]"
+      className={`flex w-80 max-w-[85vw] shrink-0 flex-col border-r-2 border-[#333a45] bg-[#181b21] max-lg:absolute max-lg:inset-y-0 max-lg:left-0 max-lg:z-50 ${
+        isDrawerOpen ? "" : "max-lg:hidden"
+      }`}
     >
       <input
         ref={fileInputRef}
@@ -735,7 +741,7 @@ export const FileTreeSidebar = memo(function FileTreeSidebar({
               ))}
             </select>
           </label>
-        ) : (
+        ) : isDefaultPack ? null : (
           <span className="border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-300">
             커스텀 팩
           </span>
@@ -744,13 +750,29 @@ export const FileTreeSidebar = memo(function FileTreeSidebar({
 
       {/* Main List */}
       <div className="flex-1 overflow-y-auto">
-        {isLoading && tree.length === 0 ? (
+        {hasLoadFailed ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-xs text-slate-300">
+            <p>
+              기본 리소스팩을 불러오지 못했습니다. 다시 시도하거나 가지고 있는 ZIP을
+              열어 주세요.
+            </p>
+            <button
+              type="button"
+              disabled={isLoading}
+              onClick={onRetryLoad}
+              className="mc-button flex items-center gap-1.5 bg-[#222730] px-3 py-1.5 font-semibold text-emerald-300 hover:bg-[#2c3340] disabled:opacity-50"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{isLoading ? "불러오는 중..." : "다시 시도"}</span>
+            </button>
+          </div>
+        ) : isLoading && tree.length === 0 ? (
           <div className="flex h-full items-center justify-center p-6 text-center font-mono text-xs text-slate-400">
             공식 마인크래프트 리소스팩 및 한국어 사전 로딩 중...
           </div>
         ) : browseMode === "category" ? (
           groupedCatalog.length > 0 ? (
-            <div key={packKey}>
+            <div key={listKey}>
               {groupedCatalog.map((group, idx) => (
                 <CategoryGroupSection
                   key={group.id}
@@ -758,10 +780,10 @@ export const FileTreeSidebar = memo(function FileTreeSidebar({
                   label={group.label}
                   items={group.items}
                   defaultOpen={
+                    defaultExpandAll ||
                     idx === 0 ||
                     group.items.some((it) => it.path === selectedPath)
                   }
-                  forceExpand={forceExpandAll}
                   selectedPath={selectedPath}
                   modifiedPaths={modifiedPaths}
                   thumbnailUrls={thumbnailUrls}
@@ -776,7 +798,7 @@ export const FileTreeSidebar = memo(function FileTreeSidebar({
             </div>
           )
         ) : filteredTree.length > 0 ? (
-          <ul key={packKey} role="tree" aria-label="리소스팩 디렉터리 구조" className="py-1">
+          <ul key={listKey} role="tree" aria-label="리소스팩 디렉터리 구조" className="py-1">
             {filteredTree.map((node) => (
               <TreeItem
                 key={node.path}
@@ -786,7 +808,7 @@ export const FileTreeSidebar = memo(function FileTreeSidebar({
                 modifiedPaths={modifiedPaths}
                 thumbnailUrls={thumbnailUrls}
                 catalogMap={catalogMap}
-                forceExpandAll={forceExpandAll}
+                defaultExpandAll={defaultExpandAll}
                 onSelectFile={onSelectFile}
                 onRequestThumbnail={onRequestThumbnail}
               />

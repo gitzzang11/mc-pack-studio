@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type JSZip from "jszip";
+import { PanelLeft, SlidersHorizontal } from "lucide-react";
 import { FileTreeSidebar } from "@/components/editor/FileTreeSidebar";
 import { HeaderBar } from "@/components/editor/HeaderBar";
 import { ImageAdjustDialog } from "@/components/editor/ImageAdjustDialog";
@@ -11,7 +12,17 @@ import { StatusBar } from "@/components/editor/StatusBar";
 import { ToolPanel } from "@/components/editor/ToolPanel";
 import { usePixelEditor, type HoveredFaceInfo } from "@/hooks/usePixelEditor";
 import { fetchRealVanillaResourcePack } from "@/lib/default-pack";
+import { getShortcutKey, isKeyReservedByControl } from "@/lib/keyboard";
+import type { PackMcmetaEdits } from "@/lib/pack-mcmeta";
+import { DEFAULT_PACK_FORMAT } from "@/lib/pack-versions";
 import { loadImageFromBlob } from "@/lib/pixel-utils";
+import {
+  clearSavedSession,
+  loadSavedSession,
+  saveSession,
+  type SavedSession,
+  type SessionBase,
+} from "@/lib/session-store";
 import {
   buildOriginalSheetContourGuide,
   getSheetUvGuideRegions,
@@ -26,8 +37,9 @@ import {
   buildEditedZipFileName,
   downloadZipBlob,
   exportResourcePackZip,
+  parseResourcePackArrayBuffer,
   parseResourcePackZip,
-  updatePackMcmetaInZip,
+  type ParsedResourcePack,
 } from "@/lib/zip-handler";
 import type {
   CanvasTransformMode,
@@ -39,6 +51,19 @@ import type {
   ResourcePackMeta,
   SidebarBrowseMode,
 } from "@/types/editor";
+
+const AUTOSAVE_DELAY_MS = 800;
+
+interface PackToApply {
+  pack: ParsedResourcePack;
+  base: SessionBase;
+  textures?: Map<string, Blob>;
+  mcmetaEdits?: PackMcmetaEdits;
+}
+
+function hasMcmetaEdits(edits: PackMcmetaEdits): boolean {
+  return edits.packFormat !== undefined || edits.description !== undefined;
+}
 
 function collectTexturePaths(
   nodes: FileTreeNode[],
@@ -96,6 +121,9 @@ export function ResourcePackEditor() {
   const thumbUrlsRef = useRef<Map<string, string>>(new Map());
   const thumbLoadingRef = useRef<Set<string>>(new Set());
   const zipRef = useRef<JSZip | null>(null);
+  const loadSeqRef = useRef(0);
+  const appliedLoadSeqRef = useRef(0);
+  const editVersionRef = useRef(0);
 
   const [zipInstance, setZipInstance] = useState<JSZip | null>(null);
   const [vanillaZipInstance, setVanillaZipInstance] = useState<JSZip | null>(
@@ -112,7 +140,14 @@ export function ResourcePackEditor() {
   const [thumbnailUrls, setThumbnailUrls] = useState<Map<string, string>>(
     () => new Map()
   );
-  const [isLoadingZip, setIsLoadingZip] = useState(true);
+  const [pendingLoads, setPendingLoads] = useState(0);
+  const [hasVanillaLoadFailed, setHasVanillaLoadFailed] = useState(false);
+  const [mcmetaEdits, setMcmetaEdits] = useState<PackMcmetaEdits>({});
+  const [sessionBase, setSessionBase] = useState<SessionBase | null>(null);
+  const [hasUnexportedChanges, setHasUnexportedChanges] = useState(false);
+  const [isSessionChecked, setIsSessionChecked] = useState(false);
+  const [savedSession, setSavedSession] = useState<SavedSession | null>(null);
+  const [openDrawer, setOpenDrawer] = useState<"browser" | "tools" | null>(null);
   const [isExportingZip, setIsExportingZip] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [adjustSource, setAdjustSource] = useState<HTMLCanvasElement | null>(
@@ -156,6 +191,18 @@ export function ResourcePackEditor() {
     text: string;
   } | null>(null);
 
+  const isLoadingZip =
+    pendingLoads > 0 || (packMeta === null && !hasVanillaLoadFailed);
+
+  // 모두 원본으로 복원했으면 잃을 작업이 없으므로 경고하지 않음
+  const hasEdits = modifiedTextures.size > 0 || hasMcmetaEdits(mcmetaEdits);
+  const isDirty = hasUnexportedChanges && hasEdits;
+
+  const markDirty = useCallback(() => {
+    editVersionRef.current += 1;
+    setHasUnexportedChanges(true);
+  }, []);
+
   const clearThumbnailUrls = useCallback(() => {
     for (const url of thumbUrlsRef.current.values()) {
       URL.revokeObjectURL(url);
@@ -179,7 +226,7 @@ export function ResourcePackEditor() {
     void entry
       .async("blob")
       .then((blob) => {
-        if (zipRef.current !== zip) return;
+        if (zipRef.current !== zip || thumbUrlsRef.current.has(path)) return;
         const url = URL.createObjectURL(blob);
         thumbUrlsRef.current.set(path, url);
         setThumbnailUrls(new Map(thumbUrlsRef.current));
@@ -190,65 +237,105 @@ export function ResourcePackEditor() {
   }, []);
 
   const applyLoadedPack = useCallback(
-    (
-      zip: JSZip,
-      meta: ResourcePackMeta,
-      nextTree: FileTreeNode[],
-      firstTexturePath: string | null,
-      isDefault: boolean,
-      keyPrefix: string
-    ) => {
+    ({ pack, base, textures = new Map(), mcmetaEdits: edits = {} }: PackToApply) => {
       clearThumbnailUrls();
-      zipRef.current = zip;
-      setZipInstance(zip);
-      setPackMeta(meta);
-      setIsDefaultPack(isDefault);
-      setTree(nextTree);
-      setModifiedTextures(new Map());
-      setPackKey(`${keyPrefix}-${Date.now()}`);
+      for (const [path, blob] of textures) {
+        thumbUrlsRef.current.set(path, URL.createObjectURL(blob));
+      }
+      setThumbnailUrls(new Map(thumbUrlsRef.current));
+      zipRef.current = pack.zip;
+      setZipInstance(pack.zip);
+      setPackMeta({ ...pack.meta, ...edits });
+      setMcmetaEdits(edits);
+      setSessionBase(base);
+      setIsDefaultPack(base.kind === "vanilla");
+      setTree(pack.tree);
+      setModifiedTextures(textures);
+      setPackKey(base.id);
       setSearchQuery("");
       setActiveFilter("all");
       setActiveSubCategory("all");
-      setSelectedPath(firstTexturePath);
+      setSelectedPath(
+        Array.from(textures.keys()).find((path) => pack.zip.file(path)) ??
+          pack.firstTexturePath
+      );
+      editVersionRef.current += 1;
+      setHasUnexportedChanges(textures.size > 0 || hasMcmetaEdits(edits));
     },
     [clearThumbnailUrls]
   );
 
-  const loadVanillaPack = useCallback(
-    async (targetVersion?: string) => {
-      setIsLoadingZip(true);
+  /**
+   * 팩 로딩 공통 처리. claim()은 더 나중에 시작한 로딩이 이미 적용됐으면 false를 반환해,
+   * 늦게 도착한 팩이 사용자가 연 팩을 덮어쓰지 못하게 합니다.
+   */
+  const runPackLoad = useCallback(
+    async (
+      load: (claim: () => boolean) => Promise<void>,
+      fallbackMessage: string
+    ): Promise<"applied" | "superseded" | "failed"> => {
+      const seq = ++loadSeqRef.current;
+      let applied = false;
+      const claim = () => {
+        if (seq < appliedLoadSeqRef.current) return false;
+        appliedLoadSeqRef.current = seq;
+        applied = true;
+        return true;
+      };
+      setPendingLoads((count) => count + 1);
       setNotice(null);
-
       try {
-        const [vanilla, koRes] = await Promise.all([
+        await load(claim);
+        return applied ? "applied" : "superseded";
+      } catch (error) {
+        setNotice({
+          tone: "error",
+          text: error instanceof Error ? error.message : fallbackMessage,
+        });
+        return "failed";
+      } finally {
+        setPendingLoads((count) => count - 1);
+      }
+    },
+    []
+  );
+
+  const loadVanillaPack = useCallback(
+    async (
+      targetVersion?: string,
+      restored?: Pick<PackToApply, "textures" | "mcmetaEdits">
+    ) => {
+      const result = await runPackLoad(async (claim) => {
+        const [vanilla, koPayload] = await Promise.all([
           fetchRealVanillaResourcePack(targetVersion),
           fetch(
             `/api/ko-lang${
               targetVersion ? `?version=${encodeURIComponent(targetVersion)}` : ""
             }`
-          ).catch(() => null),
+          )
+            .then((res) => (res.ok ? res.json() : null))
+            .catch(() => null) as Promise<{
+            translations?: Record<string, string>;
+          } | null>,
         ]);
 
-        if (koRes && koRes.ok) {
-          const koPayload = (await koRes.json()) as {
-            translations?: Record<string, string>;
-          };
-          if (koPayload.translations) {
-            setKoLang(koPayload.translations);
-          }
-        }
-
+        if (koPayload?.translations) setKoLang(koPayload.translations);
         setVanillaVersion(vanilla.version);
         setAvailableVanillaVersions(vanilla.availableVersions);
         setVanillaZipInstance(vanilla.zip);
-        applyLoadedPack(
-          vanilla.zip,
-          vanilla.meta,
-          vanilla.tree,
-          vanilla.firstTexturePath,
-          true,
-          `vanilla-${vanilla.version}`
-        );
+        setHasVanillaLoadFailed(false);
+        if (!claim()) return;
+
+        applyLoadedPack({
+          pack: vanilla,
+          base: {
+            id: `vanilla-${vanilla.version}-${Date.now()}`,
+            kind: "vanilla",
+            version: vanilla.version,
+            fileName: vanilla.meta.fileName,
+          },
+          ...restored,
+        });
         setNotice({
           tone: "info",
           text: `Minecraft ${vanilla.version} 공식 기본 리소스팩 로드 완료 (${
@@ -257,78 +344,129 @@ export function ResourcePackEditor() {
               : "Mojang 공식 서버"
           } · 텍스처 ${vanilla.meta.textureCount}개).`,
         });
-      } catch (error) {
-        const message =
-          error instanceof Error
-            ? error.message
-            : "실제 마인크래프트 기본 리소스팩을 불러오는 중 오류가 발생했습니다.";
-        setNotice({ tone: "error", text: message });
-      } finally {
-        setIsLoadingZip(false);
-      }
+      }, "실제 마인크래프트 기본 리소스팩을 불러오는 중 오류가 발생했습니다.");
+      if (result === "failed") setHasVanillaLoadFailed(true);
+      return result;
     },
-    [applyLoadedPack]
+    [applyLoadedPack, runPackLoad]
   );
 
   // 최초 진입 시 실제 마인크래프트 공식 기본 리소스팩 + 공식 한국어 사전 자동 로드
   useEffect(() => {
     let cancelled = false;
-
-    Promise.all([
-      fetchRealVanillaResourcePack(),
-      fetch("/api/ko-lang")
-        .then((res) => (res.ok ? res.json() : null))
-        .catch(() => null),
-    ])
-      .then(([vanilla, koPayload]) => {
-        if (cancelled) return;
-        if (
-          koPayload &&
-          typeof koPayload === "object" &&
-          "translations" in koPayload &&
-          koPayload.translations
-        ) {
-          setKoLang(koPayload.translations as Record<string, string>);
-        }
-        setVanillaVersion(vanilla.version);
-        setAvailableVanillaVersions(vanilla.availableVersions);
-        setVanillaZipInstance(vanilla.zip);
-        applyLoadedPack(
-          vanilla.zip,
-          vanilla.meta,
-          vanilla.tree,
-          vanilla.firstTexturePath,
-          true,
-          `vanilla-${vanilla.version}`
-        );
-        setNotice({
-          tone: "info",
-          text: `Minecraft ${vanilla.version} 공식 기본 리소스팩 로드 완료 (${
-            vanilla.source === "local-minecraft"
-              ? "로컬 .minecraft JAR"
-              : "Mojang 공식 서버"
-          } · 텍스처 ${vanilla.meta.textureCount}개).`,
-        });
-      })
-      .catch((error: unknown) => {
-        if (cancelled) return;
-        const message =
-          error instanceof Error
-            ? error.message
-            : "실제 마인크래프트 기본 리소스팩을 불러오는 중 오류가 발생했습니다.";
-        setNotice({ tone: "error", text: message });
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setIsLoadingZip(false);
-        }
-      });
-
+    void Promise.resolve().then(() => {
+      if (!cancelled) void loadVanillaPack();
+    });
     return () => {
       cancelled = true;
       clearThumbnailUrls();
     };
-  }, [applyLoadedPack, clearThumbnailUrls]);
+  }, [clearThumbnailUrls, loadVanillaPack]);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadSavedSession()
+      .then((session) => {
+        if (cancelled || !session) return;
+        const { textures, mcmetaEdits: edits } = session.edits;
+        if (textures.size > 0 || hasMcmetaEdits(edits)) setSavedSession(session);
+      })
+      .catch(() => {
+        // 저장소를 쓸 수 없는 환경(사생활 보호 모드 등)에서도 편집은 가능해야 함
+      })
+      .finally(() => {
+        if (!cancelled) setIsSessionChecked(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // 이전 작업을 복구할지 정하기 전에는 저장본을 덮어쓰지 않음
+  const canAutosave =
+    hasUnexportedChanges && isSessionChecked && savedSession === null;
+  useEffect(() => {
+    if (!canAutosave || !sessionBase) return;
+    const timer = window.setTimeout(() => {
+      if (!hasEdits) {
+        clearSavedSession().catch(() => {
+          // 남은 저장본은 다음 방문 때 사용자가 직접 버릴 수 있음
+        });
+        return;
+      }
+      saveSession({
+        base: sessionBase,
+        edits: {
+          baseId: sessionBase.id,
+          savedAt: Date.now(),
+          textures: modifiedTextures,
+          mcmetaEdits,
+        },
+      }).catch(() => {
+        setNotice({
+          tone: "error",
+          text: "자동 저장에 실패했습니다. 작업을 잃지 않으려면 ZIP으로 내보내 주세요.",
+        });
+      });
+    }, AUTOSAVE_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [canAutosave, hasEdits, mcmetaEdits, modifiedTextures, sessionBase]);
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [isDirty]);
+
+  const confirmDiscardEdits = useCallback(
+    () =>
+      !isDirty ||
+      window.confirm(
+        "아직 내보내지 않은 수정 사항이 있습니다. 다른 팩을 열면 현재 작업이 사라집니다. 계속할까요?"
+      ),
+    [isDirty]
+  );
+
+  const handleRestoreSession = useCallback(async () => {
+    if (!savedSession || !confirmDiscardEdits()) return;
+    const { base, edits } = savedSession;
+    const restored = {
+      textures: edits.textures,
+      mcmetaEdits: edits.mcmetaEdits,
+    };
+    const result =
+      base.kind === "vanilla"
+        ? await loadVanillaPack(base.version, restored)
+        : await runPackLoad(async (claim) => {
+            const pack = await parseResourcePackArrayBuffer(
+              await base.zip.arrayBuffer(),
+              base.fileName
+            );
+            if (claim()) applyLoadedPack({ pack, base, ...restored });
+          }, "이전 작업을 불러오지 못했습니다.");
+    if (result !== "applied") return;
+    setSavedSession(null);
+    setNotice({
+      tone: "info",
+      text: `이전 작업(${base.fileName}, 수정 ${edits.textures.size}개)을 복구했습니다. 레이어는 하나로 합쳐진 상태입니다.`,
+    });
+  }, [
+    applyLoadedPack,
+    confirmDiscardEdits,
+    loadVanillaPack,
+    runPackLoad,
+    savedSession,
+  ]);
+
+  const handleDiscardSession = useCallback(() => {
+    setSavedSession(null);
+    clearSavedSession().catch(() => {
+      // 삭제에 실패해도 다음 자동 저장이 덮어씀
+    });
+  }, []);
 
   const recordRecentColor = useCallback((hex: string) => {
     const normalized = hex.toLowerCase();
@@ -369,6 +507,7 @@ export function ResourcePackEditor() {
   const handleCommitTextures = useCallback(
     (updates: { path: string; blob: Blob }[]) => {
       if (updates.length === 0) return;
+      markDirty();
 
       setModifiedTextures((prev) => {
         const next = new Map(prev);
@@ -387,11 +526,12 @@ export function ResourcePackEditor() {
       }
       setThumbnailUrls(new Map(thumbUrlsRef.current));
     },
-    []
+    [markDirty]
   );
 
   const handleResetSingleTexture = useCallback(
     async (path: string) => {
+      markDirty();
       setModifiedTextures((prev) => {
         const next = new Map(prev);
         next.delete(path);
@@ -402,6 +542,7 @@ export function ResourcePackEditor() {
         const entry = zipInstance.file(path);
         if (entry) {
           const blob = await entry.async("blob");
+          if (zipRef.current !== zipInstance) return;
           const prevUrl = thumbUrlsRef.current.get(path);
           if (prevUrl) URL.revokeObjectURL(prevUrl);
           thumbUrlsRef.current.set(path, URL.createObjectURL(blob));
@@ -409,7 +550,7 @@ export function ResourcePackEditor() {
         }
       }
     },
-    [zipInstance]
+    [markDirty, zipInstance]
   );
 
   const handleEditorSuccess = useCallback((message: string) => {
@@ -467,7 +608,8 @@ export function ResourcePackEditor() {
     toggleLayerVisibility,
     moveLayer,
     reorderLayer,
-    changeLayerOpacity,
+    previewLayerOpacity,
+    commitLayerOpacity,
     rasterizeLayer,
     mergeLayerDown,
     resetCurrentTexture,
@@ -499,64 +641,78 @@ export function ResourcePackEditor() {
     Math.min(512, Math.max(16, activeFaceResolution))
   );
 
+  const selectTool = useCallback(
+    (tool: EditorTool) => {
+      setActiveTool(tool);
+      if (tool === "crop") {
+        cancelFreeTransform();
+        cancelPaste();
+        startCrop();
+        return;
+      }
+      cancelCrop();
+      if (tool !== "transform" && tool !== "image_add") {
+        cancelFreeTransform();
+      }
+      if (
+        floatingPaste &&
+        (tool === "pen" || tool === "eraser" || tool === "fill" || tool === "picker")
+      ) {
+        void commitPaste(false);
+      }
+    },
+    [
+      cancelCrop,
+      cancelFreeTransform,
+      cancelPaste,
+      commitPaste,
+      floatingPaste,
+      startCrop,
+    ]
+  );
+
   // 단축키: B(펜), E(지우개), G(채우기), I(스포이드), M(선택), Ctrl+C/X/V/A, Ctrl+Z/Y
   useEffect(() => {
+    const toolShortcuts: Record<string, EditorTool> = {
+      b: "pen",
+      e: "eraser",
+      g: "fill",
+      i: "picker",
+      m: "select",
+      v: "transform",
+      c: "crop",
+    };
+
     const handleKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
       if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
+        isKeyReservedByControl(event.target, event) ||
+        document.querySelector("dialog[open]")
       ) {
         return;
       }
 
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
-        event.preventDefault();
-        if (event.shiftKey) {
-          void redo();
-        } else {
-          void undo();
-        }
-        return;
-      }
+      const key = getShortcutKey(event);
 
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "y") {
-        event.preventDefault();
-        void redo();
-        return;
-      }
-
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c") {
-        if (selectedPath) {
+      if (event.ctrlKey || event.metaKey) {
+        if (key === "z") {
+          event.preventDefault();
+          if (event.shiftKey) redo();
+          else undo();
+        } else if (key === "y") {
+          event.preventDefault();
+          redo();
+        } else if (selectedPath && key === "c") {
           event.preventDefault();
           void copySelection();
-        }
-        return;
-      }
-
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "x") {
-        if (selectedPath) {
+        } else if (selectedPath && key === "x") {
           event.preventDefault();
           void cutSelection();
-        }
-        return;
-      }
-
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "v") {
-        if (selectedPath) {
+        } else if (selectedPath && key === "v") {
           event.preventDefault();
           void pastePixels();
-        }
-        return;
-      }
-
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
-        if (selectedPath) {
+        } else if (selectedPath && key === "a") {
           event.preventDefault();
-          setActiveTool("select");
+          selectTool("select");
           selectAllPixels();
         }
         return;
@@ -564,24 +720,16 @@ export function ResourcePackEditor() {
 
       if (floatingPaste) {
         const step = event.shiftKey ? 8 : 1;
-        if (event.key === "ArrowLeft") {
+        const nudges: Record<string, [number, number]> = {
+          ArrowLeft: [-step, 0],
+          ArrowRight: [step, 0],
+          ArrowUp: [0, -step],
+          ArrowDown: [0, step],
+        };
+        const nudge = nudges[event.key];
+        if (nudge) {
           event.preventDefault();
-          nudgeFloatingPaste(-step, 0);
-          return;
-        }
-        if (event.key === "ArrowRight") {
-          event.preventDefault();
-          nudgeFloatingPaste(step, 0);
-          return;
-        }
-        if (event.key === "ArrowUp") {
-          event.preventDefault();
-          nudgeFloatingPaste(0, -step);
-          return;
-        }
-        if (event.key === "ArrowDown") {
-          event.preventDefault();
-          nudgeFloatingPaste(0, step);
+          nudgeFloatingPaste(...nudge);
           return;
         }
         if (event.key === "Enter") {
@@ -614,23 +762,8 @@ export function ResourcePackEditor() {
         return;
       }
 
-      const key = event.key.toLowerCase();
-      if (key === "b") setActiveTool("pen");
-      if (key === "e") setActiveTool("eraser");
-      if (key === "g") setActiveTool("fill");
-      if (key === "i") setActiveTool("picker");
-      if (key === "m") {
-        setActiveTool("select");
-        cancelFreeTransform();
-        cancelCrop();
-      }
-      if (key === "v") setActiveTool("transform");
-      if (key === "c") {
-        setActiveTool("crop");
-        cancelFreeTransform();
-        cancelPaste();
-        startCrop();
-      }
+      const tool = toolShortcuts[key];
+      if (tool) selectTool(tool);
       if (event.key === "[") {
         setBrushSize((prev) => {
           const step = prev > 64 ? 16 : prev > 16 ? 4 : 1;
@@ -648,8 +781,6 @@ export function ResourcePackEditor() {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [
-    cancelCrop,
-    cancelFreeTransform,
     cancelPaste,
     clearSelection,
     commitPaste,
@@ -664,9 +795,9 @@ export function ResourcePackEditor() {
     pastePixels,
     redo,
     selectAllPixels,
+    selectTool,
     selectedPath,
     selectionRect,
-    startCrop,
     undo,
   ]);
 
@@ -698,35 +829,26 @@ export function ResourcePackEditor() {
 
   const handleUploadZip = useCallback(
     async (file: File) => {
-      setIsLoadingZip(true);
-      setNotice(null);
-
-      try {
-        const parsed = await parseResourcePackZip(file);
-        applyLoadedPack(
-          parsed.zip,
-          parsed.meta,
-          parsed.tree,
-          parsed.firstTexturePath,
-          false,
-          parsed.meta.fileName
-        );
-
+      if (!confirmDiscardEdits()) return;
+      await runPackLoad(async (claim) => {
+        const { source, ...pack } = await parseResourcePackZip(file);
+        if (!claim()) return;
+        applyLoadedPack({
+          pack,
+          base: {
+            id: `${pack.meta.fileName}-${Date.now()}`,
+            kind: "custom",
+            zip: source,
+            fileName: pack.meta.fileName,
+          },
+        });
         setNotice({
           tone: "info",
-          text: `"${parsed.meta.fileName}" 로드 완료 (유효 파일 ${parsed.meta.totalFiles}개, PNG 텍스처 ${parsed.meta.textureCount}개).`,
+          text: `"${pack.meta.fileName}" 로드 완료 (유효 파일 ${pack.meta.totalFiles}개, PNG 텍스처 ${pack.meta.textureCount}개).`,
         });
-      } catch (error) {
-        const message =
-          error instanceof Error
-            ? error.message
-            : "리소스팩 ZIP 파일을 파싱하는 중 오류가 발생했습니다.";
-        setNotice({ tone: "error", text: message });
-      } finally {
-        setIsLoadingZip(false);
-      }
+      }, "리소스팩 ZIP 파일을 파싱하는 중 오류가 발생했습니다.");
     },
-    [applyLoadedPack]
+    [applyLoadedPack, confirmDiscardEdits, runPackLoad]
   );
 
   const handleSelectFile = useCallback((node: FileTreeNode) => {
@@ -740,82 +862,82 @@ export function ResourcePackEditor() {
     }
     setNotice(null);
     setSelectedPath(node.path);
+    setOpenDrawer(null);
   }, []);
 
+  const updatePackSettings = useCallback(
+    (edits: PackMcmetaEdits) => {
+      setMcmetaEdits((prev) => ({ ...prev, ...edits }));
+      setPackMeta((prev) => prev && { ...prev, ...edits });
+      markDirty();
+    },
+    [markDirty]
+  );
+
   const handleChangePackFormat = useCallback(
-    async (nextFormat: number) => {
-      if (!zipInstance || !packMeta) return;
-      const desc = packMeta.description ?? "";
-      await updatePackMcmetaInZip(zipInstance, nextFormat, desc);
-      setPackMeta({
-        ...packMeta,
-        packFormat: nextFormat,
-      });
+    (nextFormat: number) => {
+      updatePackSettings({ packFormat: nextFormat });
       setNotice({
         tone: "info",
         text: `대상 버전이 pack_format ${nextFormat}(으)로 변경되었습니다. 내보내기 시 pack.mcmeta에 자동 반영됩니다.`,
       });
     },
-    [packMeta, zipInstance]
+    [updatePackSettings]
   );
 
-  const handleSavePackSettings = async (
-    nextFormat: number,
-    nextDescription: string
-  ) => {
-    if (!zipInstance || !packMeta) return;
-    await updatePackMcmetaInZip(zipInstance, nextFormat, nextDescription);
-    setPackMeta({
-      ...packMeta,
-      packFormat: nextFormat,
-      description: nextDescription,
-    });
+  const handleSavePackSettings = (nextFormat: number, nextDescription: string) => {
+    if (!packMeta) return;
+    const edits: PackMcmetaEdits = {};
+    if (nextFormat !== packMeta.packFormat) edits.packFormat = nextFormat;
+    if (nextDescription !== (packMeta.description ?? "").trim()) {
+      edits.description = nextDescription;
+    }
+    if (!hasMcmetaEdits(edits)) return;
+    updatePackSettings(edits);
     setNotice({
       tone: "info",
       text: `pack.mcmeta 설정이 업데이트되었습니다 (format ${nextFormat}).`,
     });
   };
 
-  const handleExportZip = useCallback(async () => {
-    if (!zipInstance || !packMeta || isExportingZip) return;
+  const handleExportZip = useCallback(
+    async (onlyModified: boolean) => {
+      if (!zipInstance || !packMeta || isExportingZip) return;
 
-    setIsExportingZip(true);
-    setNotice(null);
+      setIsExportingZip(true);
+      setNotice(null);
+      const exportedVersion = editVersionRef.current;
 
-    try {
-      const zippedBlob = await exportResourcePackZip(
-        zipInstance,
-        modifiedTextures,
-        {
-          packFormat: packMeta.packFormat,
-          description: packMeta.description,
+      try {
+        const zippedBlob = await exportResourcePackZip(
+          zipInstance,
+          modifiedTextures,
+          { mcmetaEdits, onlyModified }
+        );
+        const outputName = buildEditedZipFileName(packMeta.fileName, onlyModified);
+        downloadZipBlob(zippedBlob, outputName);
+        if (editVersionRef.current === exportedVersion) {
+          setHasUnexportedChanges(false);
         }
-      );
-      const outputName = buildEditedZipFileName(packMeta.fileName);
-      downloadZipBlob(zippedBlob, outputName);
 
-      setNotice({
-        tone: "info",
-        text: `"${outputName}" 패키징 완료 (수정된 텍스처 ${modifiedTextures.size}개 반영).`,
-      });
-    } catch (error) {
-      const message =
-        error instanceof Error
-          ? error.message
-          : "리소스팩 ZIP 생성 중 오류가 발생했습니다.";
-      setNotice({ tone: "error", text: message });
-    } finally {
-      setIsExportingZip(false);
-    }
-  }, [isExportingZip, modifiedTextures, packMeta, zipInstance]);
-
-  const handleUndoClick = useCallback(() => {
-    void undo();
-  }, [undo]);
-
-  const handleRedoClick = useCallback(() => {
-    void redo();
-  }, [redo]);
+        setNotice({
+          tone: "info",
+          text: `"${outputName}" 패키징 완료 (수정된 텍스처 ${modifiedTextures.size}개${
+            onlyModified ? "만 포함" : " 반영"
+          }).`,
+        });
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : "리소스팩 ZIP 생성 중 오류가 발생했습니다.";
+        setNotice({ tone: "error", text: message });
+      } finally {
+        setIsExportingZip(false);
+      }
+    },
+    [isExportingZip, mcmetaEdits, modifiedTextures, packMeta, zipInstance]
+  );
 
   const handleOpenSettings = useCallback(() => {
     setIsSettingsOpen(true);
@@ -825,9 +947,12 @@ export function ResourcePackEditor() {
     fileInputRef.current?.click();
   }, []);
 
-  const handleExportClick = useCallback(() => {
-    void handleExportZip();
-  }, [handleExportZip]);
+  const handleExportClick = useCallback(
+    (onlyModified: boolean) => {
+      void handleExportZip(onlyModified);
+    },
+    [handleExportZip]
+  );
 
   const handleFileUploadSync = useCallback(
     (file: File) => {
@@ -838,10 +963,14 @@ export function ResourcePackEditor() {
 
   const handleSelectVanillaVersion = useCallback(
     (ver: string) => {
-      void loadVanillaPack(ver);
+      if (confirmDiscardEdits()) void loadVanillaPack(ver);
     },
-    [loadVanillaPack]
+    [confirmDiscardEdits, loadVanillaPack]
   );
+
+  const handleRetryVanilla = useCallback(() => {
+    void loadVanillaPack();
+  }, [loadVanillaPack]);
 
   const handleToggleGrid = useCallback(() => {
     setShowGrid((prev) => !prev);
@@ -911,12 +1040,14 @@ export function ResourcePackEditor() {
   const handleSelectTexturePath = useCallback((path: string) => {
     setNotice(null);
     setSelectedPath(path);
+    setOpenDrawer(null);
   }, []);
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#0f1115] text-slate-100">
+    <div className="flex h-dvh w-full flex-col overflow-hidden bg-[#0f1115] text-slate-100">
       <HeaderBar
         packMeta={packMeta}
+        hasLoadFailed={hasVanillaLoadFailed}
         modifiedCount={modifiedPaths.size}
         isExporting={isExportingZip}
         canUndo={canUndo}
@@ -925,9 +1056,9 @@ export function ResourcePackEditor() {
         activeResolutionWidth={
           activeViewMode === "net" ? netFaceSize.width : canvasSize.width
         }
-        onUndo={handleUndoClick}
-        onRedo={handleRedoClick}
-        onChangePackFormat={(fmt) => void handleChangePackFormat(fmt)}
+        onUndo={undo}
+        onRedo={redo}
+        onChangePackFormat={handleChangePackFormat}
         onResizeTexture={(targetWidth) => {
           void resizeCurrentTexture(targetWidth);
         }}
@@ -935,6 +1066,38 @@ export function ResourcePackEditor() {
         onTriggerUpload={handleTriggerUpload}
         onExportZip={handleExportClick}
       />
+
+      {savedSession && (
+        <div
+          role="region"
+          aria-label="이전 작업 복구"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/40 bg-amber-950/60 px-4 py-1.5 text-xs text-amber-100"
+        >
+          <span>
+            저장된 이전 작업이 있습니다: {savedSession.base.fileName} · 수정{" "}
+            {savedSession.edits.textures.size}개 ·{" "}
+            {new Date(savedSession.edits.savedAt).toLocaleString("ko-KR")}.
+            선택하기 전에는 새 작업이 자동 저장되지 않습니다.
+          </span>
+          <span className="flex shrink-0 gap-2">
+            <button
+              type="button"
+              disabled={pendingLoads > 0}
+              onClick={() => void handleRestoreSession()}
+              className="mc-button bg-[#16a34a] px-2.5 py-1 font-bold text-slate-950 hover:bg-[#22c55e] disabled:opacity-50"
+            >
+              이어서 작업
+            </button>
+            <button
+              type="button"
+              onClick={handleDiscardSession}
+              className="mc-button bg-[#222730] px-2.5 py-1 text-slate-200 hover:bg-[#2c3340]"
+            >
+              버리기
+            </button>
+          </span>
+        </div>
+      )}
 
       {notice && (
         <div
@@ -956,8 +1119,44 @@ export function ResourcePackEditor() {
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="flex shrink-0 gap-2 border-b border-[#333a45] bg-[#14171d] px-3 py-1.5 lg:hidden">
+        <button
+          type="button"
+          aria-expanded={openDrawer === "browser"}
+          onClick={() =>
+            setOpenDrawer((prev) => (prev === "browser" ? null : "browser"))
+          }
+          className="mc-button flex flex-1 items-center justify-center gap-1.5 bg-[#222730] py-2 text-xs font-semibold text-slate-100"
+        >
+          <PanelLeft className="h-4 w-4 text-sky-400" aria-hidden="true" />
+          <span>텍스처 목록</span>
+        </button>
+        <button
+          type="button"
+          aria-expanded={openDrawer === "tools"}
+          onClick={() =>
+            setOpenDrawer((prev) => (prev === "tools" ? null : "tools"))
+          }
+          className="mc-button flex flex-1 items-center justify-center gap-1.5 bg-[#222730] py-2 text-xs font-semibold text-slate-100"
+        >
+          <SlidersHorizontal className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+          <span>도구·레이어</span>
+        </button>
+      </div>
+
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {openDrawer && (
+          <button
+            type="button"
+            aria-label="패널 닫기"
+            onClick={() => setOpenDrawer(null)}
+            className="absolute inset-0 z-40 bg-black/60 lg:hidden"
+          />
+        )}
         <FileTreeSidebar
+          isDrawerOpen={openDrawer === "browser"}
+          hasLoadFailed={hasVanillaLoadFailed && packMeta === null}
+          onRetryLoad={handleRetryVanilla}
           tree={tree}
           catalogItems={catalogItems}
           catalogMap={catalogMap}
@@ -1046,6 +1245,7 @@ export function ResourcePackEditor() {
         />
 
         <ToolPanel
+          isDrawerOpen={openDrawer === "tools"}
           activeTool={activeTool}
           brushSize={brushSize}
           maxBrushSize={maxBrushSize}
@@ -1064,17 +1264,8 @@ export function ResourcePackEditor() {
           layers={layers}
           activeLayerId={activeLayerId}
           onSelectTool={(tool) => {
-            setActiveTool(tool);
-            if (tool === "crop") {
-              cancelFreeTransform();
-              cancelPaste();
-              startCrop();
-            } else {
-              cancelCrop();
-              if (tool !== "transform" && tool !== "image_add") {
-                cancelFreeTransform();
-              }
-            }
+            selectTool(tool);
+            setOpenDrawer(null);
           }}
           onSelectBrushSize={setBrushSize}
           onPreviewColor={setActiveColor}
@@ -1083,9 +1274,9 @@ export function ResourcePackEditor() {
           onTransformCanvas={handleTransformCanvas}
           onImportImage={(file, mode) => {
             void importImageToCanvas(file, mode).then((applied) => {
-              if (applied) {
-                setShowSheetGuide(true);
-              }
+              if (!applied) return;
+              setShowSheetGuide(true);
+              setActiveTool(mode === "hd" ? "transform" : "pen");
             });
           }}
           onOpenImageAdjust={() => {
@@ -1131,7 +1322,8 @@ export function ResourcePackEditor() {
           onToggleLayerVisibility={toggleLayerVisibility}
           onMoveLayer={moveLayer}
           onReorderLayer={reorderLayer}
-          onChangeLayerOpacity={changeLayerOpacity}
+          onPreviewLayerOpacity={previewLayerOpacity}
+          onCommitLayerOpacity={commitLayerOpacity}
           onRasterizeLayer={(id) => {
             void rasterizeLayer(id);
           }}
@@ -1156,10 +1348,10 @@ export function ResourcePackEditor() {
 
       <PackSettingsDialog
         isOpen={isSettingsOpen}
-        packFormat={packMeta?.packFormat ?? 46}
+        packFormat={packMeta?.packFormat ?? DEFAULT_PACK_FORMAT}
         description={packMeta?.description ?? ""}
         onClose={() => setIsSettingsOpen(false)}
-        onSave={(fmt, desc) => void handleSavePackSettings(fmt, desc)}
+        onSave={handleSavePackSettings}
       />
 
       {adjustSource && (

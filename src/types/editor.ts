@@ -53,6 +53,8 @@ export interface SmartImageTransform {
   rotation: number;
   crop: CropRect;
   smooth: boolean;
+  flipX?: boolean;
+  flipY?: boolean;
 }
 
 export interface EditorLayer {

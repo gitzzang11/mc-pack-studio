@@ -27,7 +27,8 @@ interface LayerPanelProps {
   onToggleVisibility: (id: string) => void;
   onMoveLayer: (id: string, direction: "up" | "down") => void;
   onReorderLayer: (fromId: string, toId: string) => void;
-  onChangeOpacity: (id: string, opacity: number) => void;
+  onPreviewOpacity: (id: string, opacity: number) => void;
+  onCommitOpacity: () => void;
   onRasterizeLayer: (id: string) => void;
   onMergeDown: (id: string) => void;
 }
@@ -43,7 +44,8 @@ export const LayerPanel = memo(function LayerPanel({
   onToggleVisibility,
   onMoveLayer,
   onReorderLayer,
-  onChangeOpacity,
+  onPreviewOpacity,
+  onCommitOpacity,
   onRasterizeLayer,
   onMergeDown,
 }: LayerPanelProps) {
@@ -237,8 +239,11 @@ export const LayerPanel = memo(function LayerPanel({
               value={Math.round(activeLayer.opacity * 100)}
               aria-valuetext={`${Math.round(activeLayer.opacity * 100)}%`}
               onChange={(event) =>
-                onChangeOpacity(activeLayer.id, Number(event.target.value) / 100)
+                onPreviewOpacity(activeLayer.id, Number(event.target.value) / 100)
               }
+              onPointerUp={onCommitOpacity}
+              onKeyUp={onCommitOpacity}
+              onBlur={onCommitOpacity}
               className="h-1.5 flex-1 cursor-pointer accent-[#22c55e] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#22c55e]"
             />
             <span className="w-8 text-right font-mono text-[10px] text-slate-200">

@@ -17,8 +17,8 @@ export async function fetchRealVanillaResourcePack(
   version?: string
 ): Promise<LoadedVanillaPack> {
   const query = version
-    ? `?v=2&version=${encodeURIComponent(version)}`
-    : "?v=2";
+    ? `?version=${encodeURIComponent(version)}`
+    : "";
   const response = await fetch(`/api/vanilla-pack${query}`);
 
   if (!response.ok) {

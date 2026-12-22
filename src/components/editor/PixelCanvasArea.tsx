@@ -45,6 +45,8 @@ interface SmartLayerCanvasProps {
   offsetY: number;
   scale: number;
   rotation: number;
+  flipX?: boolean;
+  flipY?: boolean;
   opacity: number;
   showFullUncropped?: boolean;
 }
@@ -61,6 +63,8 @@ function SmartLayerCanvas({
   offsetY,
   scale,
   rotation,
+  flipX = false,
+  flipY = false,
   opacity,
   showFullUncropped = false,
 }: SmartLayerCanvasProps) {
@@ -132,9 +136,11 @@ function SmartLayerCanvas({
         top: showFullUncropped ? "50%" : `${50 + offsetY}%`,
         width: `${dispW}px`,
         height: `${dispH}px`,
-        transform: `translate(-50%, -50%) rotate(${
-          showFullUncropped ? 0 : rotation
-        }deg)`,
+        transform: showFullUncropped
+          ? "translate(-50%, -50%)"
+          : `translate(-50%, -50%) rotate(${rotation}deg) scale(${
+              flipX ? -1 : 1
+            }, ${flipY ? -1 : 1})`,
         opacity,
         imageRendering: smooth ? "auto" : "pixelated",
       }}
@@ -827,8 +833,8 @@ export function PixelCanvasArea({
   return (
     <main className="flex flex-1 min-w-0 flex-col bg-[#0f1115]">
       {/* Canvas Sub-Toolbar */}
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[#333a45] bg-[#14171d] px-4 select-none">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-[#333a45] bg-[#14171d] px-4 select-none max-lg:px-2">
+        <div className="flex min-w-24 items-center gap-2">
           <span className="text-xs font-semibold text-slate-100 truncate">
             {selectedKoreanName ?? selectedPath ?? "선택된 텍스처 없음"}
           </span>
@@ -884,6 +890,8 @@ export function PixelCanvasArea({
             type="button"
             onClick={onToggleGrid}
             aria-pressed={showGrid}
+            aria-label="픽셀 격자"
+            title="픽셀 격자 표시/숨김"
             className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap border px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#22c55e] ${
               showGrid
                 ? "border-[#22c55e] bg-[#22c55e]/15 text-emerald-300"
@@ -891,7 +899,7 @@ export function PixelCanvasArea({
             }`}
           >
             <Grid3X3 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>픽셀 격자</span>
+            <span className="hidden 2xl:inline">픽셀 격자</span>
           </button>
 
           {onToggleSheetGuide && (
@@ -900,6 +908,7 @@ export function PixelCanvasArea({
               disabled={!selectedPath}
               onClick={onToggleSheetGuide}
               aria-pressed={showSheetGuide}
+              aria-label="시트 가이드"
               title="바닐라 원본 시트의 윤곽선과 UV 부위 가이드 표시/숨김"
               className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap border px-2 py-1 text-xs font-medium transition-colors disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#38bdf8] ${
                 showSheetGuide
@@ -908,7 +917,7 @@ export function PixelCanvasArea({
               }`}
             >
               <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>시트 가이드</span>
+              <span className="hidden 2xl:inline">시트 가이드</span>
             </button>
           )}
 
@@ -923,7 +932,7 @@ export function PixelCanvasArea({
                 className="flex items-center gap-1 whitespace-nowrap px-2 py-1 text-xs font-medium text-slate-300 hover:bg-[#222730] hover:text-white disabled:opacity-40 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#22c55e]"
               >
                 <Copy className="h-3 w-3 text-sky-300" aria-hidden="true" />
-                <span>복사</span>
+                <span className="hidden 2xl:inline">복사</span>
               </button>
               <button
                 type="button"
@@ -939,7 +948,7 @@ export function PixelCanvasArea({
                   }`}
                   aria-hidden="true"
                 />
-                <span>붙여넣기</span>
+                <span className="hidden 2xl:inline">붙여넣기</span>
               </button>
             </div>
           )}
@@ -991,7 +1000,7 @@ export function PixelCanvasArea({
       </div>
 
       {/* Central Pixel Viewport */}
-      <div ref={viewportRef} className="relative flex flex-1 overflow-auto p-8">
+      <div ref={viewportRef} className="relative flex flex-1 overflow-auto p-8 max-lg:p-4">
         {selectedPath ? (
           <div className="m-auto flex flex-col items-center gap-3">
             <div className="relative">
@@ -1076,6 +1085,8 @@ export function PixelCanvasArea({
                                 offsetY={layer.transform!.offsetY}
                                 scale={layer.transform!.scale}
                                 rotation={layer.transform!.rotation}
+                                flipX={layer.transform!.flipX}
+                                flipY={layer.transform!.flipY}
                                 opacity={layer.opacity}
                                 showFullUncropped={Boolean(
                                   cropTargetMeta?.isSmartCrop &&
@@ -1100,6 +1111,8 @@ export function PixelCanvasArea({
                           offsetY={layer.transform!.offsetY}
                           scale={layer.transform!.scale}
                           rotation={layer.transform!.rotation}
+                          flipX={layer.transform!.flipX}
+                          flipY={layer.transform!.flipY}
                           opacity={layer.opacity}
                           showFullUncropped={Boolean(
                             cropTargetMeta?.isSmartCrop &&
@@ -1559,7 +1572,7 @@ export function PixelCanvasArea({
               )}
             </div>
 
-            <p className="font-mono text-[11px] text-slate-400 text-center">
+            <p className="font-mono text-[11px] text-slate-400 text-center max-lg:hidden">
               단축키: <kbd className="text-slate-200">B</kbd> 펜 ·{" "}
               <kbd className="text-slate-200">E</kbd> 지우개 ·{" "}
               <kbd className="text-slate-200">G</kbd> 채우기 ·{" "}
@@ -1647,6 +1660,7 @@ export function PixelCanvasArea({
 
               <button
                 type="button"
+                autoFocus
                 onClick={onApplyFreeTransform}
                 className="mc-button flex items-center gap-1 border-[#22c55e] bg-[#16a34a] px-3 py-1 text-[11px] font-bold text-white hover:bg-[#22c55e]"
               >
@@ -1864,6 +1878,7 @@ export function PixelCanvasArea({
               </button>
               <button
                 type="button"
+                autoFocus
                 onClick={() => onApplyCrop?.("trim")}
                 title={
                   cropTargetMeta.isSmartCrop

@@ -4,10 +4,22 @@ import os from "node:os";
 import path from "node:path";
 import JSZip from "jszip";
 import { NextRequest, NextResponse } from "next/server";
+import { BoundedCache } from "@/lib/bounded-cache";
+import { isReleaseVersionId } from "@/lib/minecraft-version";
+import { applyPackMcmetaEdits } from "@/lib/pack-mcmeta";
+import {
+  compareVersions,
+  DEFAULT_PACK_FORMAT,
+  resolveFormatForVersion,
+} from "@/lib/pack-versions";
 
 export const maxDuration = 60;
 
-const memoryPackCache = new Map<string, Uint8Array>();
+const memoryPackCache = new BoundedCache<Uint8Array>(4);
+
+function packCacheKey(version: string): string {
+  return `v3-${version}`;
+}
 
 interface MojangManifest {
   latest: { release: string };
@@ -21,21 +33,6 @@ function getLocalVersionsDir(): string | null {
   return existsSync(dir) ? dir : null;
 }
 
-function isVanillaReleaseId(name: string): boolean {
-  return /^\d+\.\d+(\.\d+)?$/.test(name);
-}
-
-function compareSemverDesc(a: string, b: string): number {
-  const pa = a.split(".").map((n) => Number.parseInt(n, 10) || 0);
-  const pb = b.split(".").map((n) => Number.parseInt(n, 10) || 0);
-  const len = Math.max(pa.length, pb.length);
-  for (let i = 0; i < len; i++) {
-    const diff = (pb[i] ?? 0) - (pa[i] ?? 0);
-    if (diff !== 0) return diff;
-  }
-  return 0;
-}
-
 async function listLocalVanillaVersions(): Promise<string[]> {
   const versionsDir = getLocalVersionsDir();
   if (!versionsDir) return [];
@@ -47,14 +44,14 @@ async function listLocalVanillaVersions(): Promise<string[]> {
     const installed: string[] = [];
 
     for (const entry of entries) {
-      if (!entry.isDirectory() || !isVanillaReleaseId(entry.name)) continue;
+      if (!entry.isDirectory() || !isReleaseVersionId(entry.name)) continue;
       const jarPath = path.join(versionsDir, entry.name, `${entry.name}.jar`);
       if (existsSync(jarPath)) {
         installed.push(entry.name);
       }
     }
 
-    return installed.sort(compareSemverDesc);
+    return installed.sort((a, b) => compareVersions(b, a));
   } catch {
     return [];
   }
@@ -108,8 +105,8 @@ async function buildVanillaResourcePackFromJar(
   const sourceJar = await JSZip.loadAsync(jarBuffer);
   const outZip = new JSZip();
 
-  // version.json에서 실제 pack_version.resource 추출
-  let packFormat = 46;
+  let packFormat =
+    resolveFormatForVersion(fallbackVersion) ?? DEFAULT_PACK_FORMAT;
   let versionLabel = fallbackVersion;
 
   const versionJsonEntry = sourceJar.file("version.json");
@@ -117,12 +114,14 @@ async function buildVanillaResourcePackFromJar(
     try {
       const parsed = JSON.parse(await versionJsonEntry.async("string")) as {
         id?: string;
-        pack_version?: { resource?: number };
+        pack_version?: { resource?: number; resource_major?: number };
       };
       if (typeof parsed.id === "string") versionLabel = parsed.id;
-      if (typeof parsed.pack_version?.resource === "number") {
-        packFormat = parsed.pack_version.resource;
-      }
+      // 1.21.9부터 resource가 resource_major / resource_minor로 나뉨
+      packFormat =
+        parsed.pack_version?.resource_major ??
+        parsed.pack_version?.resource ??
+        packFormat;
     } catch {
       // 기본값 유지
     }
@@ -130,16 +129,10 @@ async function buildVanillaResourcePackFromJar(
 
   outZip.file(
     "pack.mcmeta",
-    JSON.stringify(
-      {
-        pack: {
-          pack_format: packFormat,
-          description: `Minecraft ${versionLabel} Vanilla Resource Pack`,
-        },
-      },
-      null,
-      2
-    )
+    applyPackMcmetaEdits(null, {
+      packFormat,
+      description: `Minecraft ${versionLabel} Vanilla Resource Pack`,
+    })
   );
 
   const packPng = sourceJar.file("pack.png");
@@ -183,7 +176,7 @@ async function getOrCreateVanillaPack(requestedVersion?: string): Promise<{
       ? requestedVersion
       : localVersions[0] ?? requestedVersion ?? "1.21.4";
 
-  const cacheKey = `v2-${targetVersion}`;
+  const cacheKey = packCacheKey(targetVersion);
   const cacheDir = path.join(os.tmpdir(), "craftpixel-vanilla-packs");
   const diskCachePath = path.join(cacheDir, `${cacheKey}.zip`);
 
@@ -237,10 +230,11 @@ async function getOrCreateVanillaPack(requestedVersion?: string): Promise<{
     resolvedVersion
   );
 
-  memoryPackCache.set(`v2-${resolvedVersion}`, zipBytes);
+  const resolvedKey = packCacheKey(resolvedVersion);
+  memoryPackCache.set(resolvedKey, zipBytes);
   try {
     await mkdir(cacheDir, { recursive: true });
-    await writeFile(path.join(cacheDir, `v2-${resolvedVersion}.zip`), zipBytes);
+    await writeFile(path.join(cacheDir, `${resolvedKey}.zip`), zipBytes);
   } catch {
     // 디스크 캐시 실패는 치명적이지 않으므로 무시
   }
@@ -268,6 +262,12 @@ export async function GET(request: NextRequest) {
     }
 
     const requestedVersion = searchParams.get("version") || undefined;
+    if (requestedVersion && !isReleaseVersionId(requestedVersion)) {
+      return NextResponse.json(
+        { error: "올바르지 않은 마인크래프트 버전입니다." },
+        { status: 400 }
+      );
+    }
     const result = await getOrCreateVanillaPack(requestedVersion);
     const responseBody = new Blob([Uint8Array.from(result.zipBytes)], {
       type: "application/zip",

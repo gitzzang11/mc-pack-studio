@@ -36,6 +36,7 @@ import type {
 } from "@/types/editor";
 
 interface ToolPanelProps {
+  isDrawerOpen: boolean;
   activeTool: EditorTool;
   brushSize: number;
   maxBrushSize: number;
@@ -75,7 +76,8 @@ interface ToolPanelProps {
   onToggleLayerVisibility: (id: string) => void;
   onMoveLayer: (id: string, direction: "up" | "down") => void;
   onReorderLayer: (fromId: string, toId: string) => void;
-  onChangeLayerOpacity: (id: string, opacity: number) => void;
+  onPreviewLayerOpacity: (id: string, opacity: number) => void;
+  onCommitLayerOpacity: () => void;
   onRasterizeLayer: (id: string) => void;
   onMergeLayerDown: (id: string) => void;
   onResetTexture: () => void;
@@ -169,6 +171,7 @@ const TOOL_OPTION_TITLES: Record<EditorTool, string> = {
 };
 
 export const ToolPanel = memo(function ToolPanel({
+  isDrawerOpen,
   activeTool,
   brushSize,
   maxBrushSize,
@@ -208,7 +211,8 @@ export const ToolPanel = memo(function ToolPanel({
   onToggleLayerVisibility,
   onMoveLayer,
   onReorderLayer,
-  onChangeLayerOpacity,
+  onPreviewLayerOpacity,
+  onCommitLayerOpacity,
   onRasterizeLayer,
   onMergeLayerDown,
   onResetTexture,
@@ -243,7 +247,9 @@ export const ToolPanel = memo(function ToolPanel({
   return (
     <aside
       aria-label="실시간 미리보기 및 픽셀 에디팅 도구"
-      className="flex w-72 shrink-0 flex-col gap-3.5 overflow-y-auto border-l-2 border-[#333a45] bg-[#181b21] p-3.5"
+      className={`flex w-72 shrink-0 flex-col gap-3.5 overflow-y-auto border-l-2 border-[#333a45] bg-[#181b21] p-3.5 max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-50 ${
+        isDrawerOpen ? "" : "max-lg:hidden"
+      }`}
     >
       {/* Live 3D Block, Equipped, Entity & Tile Preview */}
       <LivePreviewPanel
@@ -911,7 +917,8 @@ export const ToolPanel = memo(function ToolPanel({
         onToggleVisibility={onToggleLayerVisibility}
         onMoveLayer={onMoveLayer}
         onReorderLayer={onReorderLayer}
-        onChangeOpacity={onChangeLayerOpacity}
+        onPreviewOpacity={onPreviewLayerOpacity}
+        onCommitOpacity={onCommitLayerOpacity}
         onRasterizeLayer={onRasterizeLayer}
         onMergeDown={onMergeLayerDown}
       />

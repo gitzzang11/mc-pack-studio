@@ -2,10 +2,12 @@ import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
+import { BoundedCache } from "@/lib/bounded-cache";
+import { isReleaseVersionId } from "@/lib/minecraft-version";
 
 export const maxDuration = 30;
 
-const koLangCache = new Map<string, Record<string, string>>();
+const koLangCache = new BoundedCache<Record<string, string>>(8);
 
 interface AssetIndexJson {
   objects?: Record<string, { hash: string; size?: number }>;
@@ -165,6 +167,12 @@ async function fetchMojangKoLang(
 
 export async function GET(request: NextRequest) {
   const version = request.nextUrl.searchParams.get("version") || "latest";
+  if (version !== "latest" && !isReleaseVersionId(version)) {
+    return NextResponse.json(
+      { error: "올바르지 않은 마인크래프트 버전입니다." },
+      { status: 400 }
+    );
+  }
 
   const cached = koLangCache.get(version);
   if (cached) {

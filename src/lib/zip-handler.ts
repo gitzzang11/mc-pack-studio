@@ -1,4 +1,9 @@
 import JSZip from "jszip";
+import {
+  applyPackMcmetaEdits,
+  readPackMcmeta,
+  type PackMcmetaEdits,
+} from "@/lib/pack-mcmeta";
 import type { FileTreeNode, ResourcePackMeta } from "@/types/editor";
 
 export interface ParsedResourcePack {
@@ -149,39 +154,13 @@ function findFirstTexturePath(nodes: FileTreeNode[]): string | null {
   return null;
 }
 
-async function extractPackMcmeta(
-  zip: JSZip
-): Promise<{ packFormat?: number; description?: string }> {
-  const mcmetaEntry =
+function findPackMcmetaEntry(zip: JSZip): JSZip.JSZipObject | undefined {
+  return (
     zip.files["pack.mcmeta"] ??
     Object.values(zip.files).find(
       (entry) => !entry.dir && /(^|\/)pack\.mcmeta$/i.test(entry.name)
-    );
-
-  if (!mcmetaEntry) return {};
-
-  try {
-    const raw = await mcmetaEntry.async("string");
-    const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as {
-      pack?: {
-        pack_format?: unknown;
-        description?: unknown;
-      };
-    };
-
-    const packFormat =
-      typeof parsed?.pack?.pack_format === "number"
-        ? parsed.pack.pack_format
-        : undefined;
-    const description =
-      typeof parsed?.pack?.description === "string"
-        ? parsed.pack.description
-        : undefined;
-
-    return { packFormat, description };
-  } catch {
-    return {};
-  }
+    )
+  );
 }
 
 /**
@@ -201,7 +180,10 @@ export async function parseResourcePackArrayBuffer(
     );
   }
 
-  const mcmeta = await extractPackMcmeta(zip);
+  const mcmetaEntry = findPackMcmetaEntry(zip);
+  const mcmeta = mcmetaEntry
+    ? readPackMcmeta(await mcmetaEntry.async("string"))
+    : {};
 
   return {
     zip,
@@ -222,86 +204,74 @@ export async function parseResourcePackArrayBuffer(
  */
 export async function parseResourcePackZip(
   file: File
-): Promise<ParsedResourcePack> {
+): Promise<ParsedResourcePack & { source: Blob }> {
   if (!file.name.toLowerCase().endsWith(".zip")) {
     throw new Error(".zip 확장자의 리소스팩 파일만 업로드할 수 있습니다.");
   }
 
   const buffer = await readFileAsArrayBuffer(file);
-  return parseResourcePackArrayBuffer(buffer, file.name);
+  // 디스크의 원본 파일이 나중에 바뀌거나 지워져도 자동 저장할 수 있도록 내용을 복사
+  const source = new Blob([buffer], { type: "application/zip" });
+  const parsed = await parseResourcePackArrayBuffer(buffer, file.name);
+  return { ...parsed, source };
 }
 
 /**
- * pack.mcmeta 내용을 ZIP 인스턴스에 반영합니다.
+ * 기존 파일명(.zip)에 접미사를 붙여 내보내기 파일명을 생성합니다.
  */
-export async function updatePackMcmetaInZip(
-  zipInstance: JSZip,
-  packFormat: number,
-  description: string
-): Promise<void> {
-  const existing =
-    zipInstance.files["pack.mcmeta"] ??
-    Object.values(zipInstance.files).find(
-      (entry) => !entry.dir && /(^|\/)pack\.mcmeta$/i.test(entry.name)
-    );
+export function buildEditedZipFileName(
+  originalFileName: string,
+  onlyModified = false
+): string {
+  const suffix = onlyModified ? "_changes.zip" : "_edited.zip";
+  return `${originalFileName.replace(/\.zip$/i, "")}${suffix}`;
+}
 
-  const targetPath = existing ? existing.name : "pack.mcmeta";
-  let parsed: Record<string, unknown> = {};
-
-  if (existing) {
-    try {
-      const raw = await existing.async("string");
-      parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as Record<string, unknown>;
-    } catch {
-      parsed = {};
-    }
-  }
-
-  const prevPack =
-    typeof parsed.pack === "object" && parsed.pack !== null
-      ? (parsed.pack as Record<string, unknown>)
-      : {};
-
-  parsed.pack = {
-    ...prevPack,
-    pack_format: packFormat,
-    description,
-  };
-
-  zipInstance.file(targetPath, JSON.stringify(parsed, null, 2));
+export interface ExportResourcePackOptions {
+  mcmetaEdits?: PackMcmetaEdits;
+  /** 수정한 텍스처와 팩이 동작하는 데 필요한 파일만 포함 */
+  onlyModified?: boolean;
 }
 
 /**
- * 기존 파일명(.zip)에 _edited 접미사를 붙여 내보내기 파일명을 생성합니다.
- */
-export function buildEditedZipFileName(originalFileName: string): string {
-  if (/\.zip$/i.test(originalFileName)) {
-    return originalFileName.replace(/\.zip$/i, "_edited.zip");
-  }
-  return `${originalFileName}_edited.zip`;
-}
-
-/**
- * 수정된 텍스처(Blob) 및 선택된 pack.mcmeta 설정을 기존 JSZip 구조에 반영해 새 .zip Blob으로 압축합니다.
+ * 수정된 텍스처와 pack.mcmeta 변경을 반영한 새 .zip Blob을 만듭니다.
+ * 원본 복원이 가능하도록 zipInstance는 변경하지 않습니다.
  */
 export async function exportResourcePackZip(
   zipInstance: JSZip,
   modifiedTextures: Map<string, Blob>,
-  mcmetaOptions?: { packFormat?: number; description?: string }
+  { mcmetaEdits = {}, onlyModified = false }: ExportResourcePackOptions = {}
 ): Promise<Blob> {
-  if (mcmetaOptions?.packFormat !== undefined) {
-    await updatePackMcmetaInZip(
-      zipInstance,
-      mcmetaOptions.packFormat,
-      mcmetaOptions.description ?? ""
-    );
+  const output = new JSZip();
+  const mcmetaEntry = findPackMcmetaEntry(zipInstance);
+  const mcmetaPath = mcmetaEntry?.name ?? "pack.mcmeta";
+
+  if (onlyModified) {
+    const packRoot = mcmetaPath.slice(0, -"pack.mcmeta".length);
+    const companions = [
+      `${packRoot}pack.png`,
+      ...Array.from(modifiedTextures.keys(), (path) => `${path}.mcmeta`),
+    ];
+    for (const path of companions) {
+      const entry = zipInstance.files[path];
+      if (entry) output.files[path] = entry;
+    }
+  } else {
+    Object.assign(output.files, zipInstance.files);
   }
 
+  output.file(
+    mcmetaPath,
+    applyPackMcmetaEdits(
+      mcmetaEntry ? await mcmetaEntry.async("string") : null,
+      mcmetaEdits
+    )
+  );
   for (const [path, blob] of modifiedTextures.entries()) {
-    zipInstance.file(path, blob);
+    output.file(path, blob);
   }
 
-  return zipInstance.generateAsync({
+  return output.generateAsync({
     type: "blob",
     compression: "DEFLATE",
     compressionOptions: { level: 6 },
