@@ -1,9 +1,15 @@
 import { expect, test } from "@playwright/test";
+import JSZip from "jszip";
 import { BoundedCache } from "@/lib/bounded-cache";
 import { getShortcutKey } from "@/lib/keyboard";
 import { isReleaseVersionId } from "@/lib/minecraft-version";
 import { applyPackMcmetaEdits, readPackMcmeta } from "@/lib/pack-mcmeta";
 import { resolveFormatForVersion } from "@/lib/pack-versions";
+import {
+  exportResourcePackZip,
+  mapTexturePathForFormat,
+  sanitizeBlockModelJsonForFormat,
+} from "@/lib/zip-handler";
 
 const packOf = (raw: string) => JSON.parse(raw).pack;
 
@@ -103,4 +109,116 @@ test("서버 캐시는 가장 오래 쓰지 않은 항목부터 버린다", () =
   cache.get("a");
   cache.set("c", 3);
   expect([cache.get("a"), cache.get("b"), cache.get("c")]).toEqual([1, undefined, 3]);
+});
+
+test("26.1+ 유리·유리판·레드스톤 모델 객체 문법을 이전 버전 문자열 문법으로 다운그레이드한다", () => {
+  const glassModel26 = JSON.stringify({
+    parent: "minecraft:block/cube_all",
+    textures: {
+      all: { force_translucent: true, sprite: "minecraft:block/glass" },
+    },
+  });
+  const paneModel26 = JSON.stringify({
+    parent: "minecraft:block/template_glass_pane_post",
+    textures: {
+      edge: { force_translucent: true, sprite: "minecraft:block/glass_pane_top" },
+      pane: { force_translucent: true, sprite: "minecraft:block/glass" },
+    },
+  });
+  const cropModel26 = JSON.stringify({
+    elements: [
+      {
+        from: [4, -1, 0],
+        to: [4, 15, 16],
+        shade_direction_override: "up",
+        faces: {},
+      },
+    ],
+  });
+
+  // 1.21.4 (format 46) 대상 -> 문자열로 복원 & shade_direction_override 제거
+  expect(JSON.parse(sanitizeBlockModelJsonForFormat(glassModel26, 46))).toEqual({
+    parent: "minecraft:block/cube_all",
+    textures: { all: "minecraft:block/glass" },
+  });
+  expect(JSON.parse(sanitizeBlockModelJsonForFormat(paneModel26, 22))).toEqual({
+    parent: "minecraft:block/template_glass_pane_post",
+    textures: {
+      edge: "minecraft:block/glass_pane_top",
+      pane: "minecraft:block/glass",
+    },
+  });
+  expect(JSON.parse(sanitizeBlockModelJsonForFormat(cropModel26, 46))).toEqual({
+    elements: [{ from: [4, -1, 0], to: [4, 15, 16], faces: {} }],
+  });
+
+  // 26.4.1 (format 104) 대상 -> 원본 그대로 보존
+  expect(sanitizeBlockModelJsonForFormat(glassModel26, 104)).toBe(glassModel26);
+});
+
+test("1.12.2 이하 버전으로 내보낼 때 구버전 경로(blocks/items) 및 유리 파일명으로 변환한다", () => {
+  expect(
+    mapTexturePathForFormat("assets/minecraft/textures/block/glass.png", 1)
+  ).toBe("assets/minecraft/textures/blocks/glass.png");
+  expect(
+    mapTexturePathForFormat("assets/minecraft/textures/block/glass_pane_top.png", 3)
+  ).toBe("assets/minecraft/textures/blocks/glass_pane_top.png");
+  expect(
+    mapTexturePathForFormat("assets/minecraft/textures/block/light_gray_stained_glass.png", 1)
+  ).toBe("assets/minecraft/textures/blocks/glass_silver.png");
+  expect(
+    mapTexturePathForFormat("assets/minecraft/textures/block/white_stained_glass_pane_top.png", 3)
+  ).toBe("assets/minecraft/textures/blocks/glass_pane_top_white.png");
+  expect(
+    mapTexturePathForFormat("assets/minecraft/textures/item/diamond_sword.png", 1)
+  ).toBe("assets/minecraft/textures/items/diamond_sword.png");
+  expect(
+    mapTexturePathForFormat("assets/minecraft/textures/block/glass.png", 46)
+  ).toBe("assets/minecraft/textures/block/glass.png");
+});
+
+test("기본 바닐라 내보내기는 models/block을 제외하고, 재업로드된 26.x 팩은 타겟 버전에 맞게 복구한다", async () => {
+  const zip = new JSZip();
+  zip.file(
+    "pack.mcmeta",
+    JSON.stringify({ pack: { min_format: 104, max_format: 104, description: "v26" } })
+  );
+  zip.file("assets/minecraft/textures/block/glass.png", new Uint8Array([1, 2, 3]));
+  zip.file("assets/minecraft/textures/block/glass_pane_top.png", new Uint8Array([4, 5, 6]));
+  zip.file(
+    "assets/minecraft/models/block/glass.json",
+    JSON.stringify({
+      parent: "minecraft:block/cube_all",
+      textures: { all: { force_translucent: true, sprite: "minecraft:block/glass" } },
+    })
+  );
+
+  // 1) 기본 바닐라 팩 내보내기: preview-only models/block/glass.json 제외
+  const vanillaOut = await JSZip.loadAsync(
+    await (
+      await exportResourcePackZip(zip, new Map(), {
+        mcmetaEdits: { packFormat: 46 },
+        excludeVanillaModels: true,
+      })
+    ).arrayBuffer()
+  );
+  expect(vanillaOut.file("assets/minecraft/models/block/glass.json")).toBeNull();
+  expect(vanillaOut.file("assets/minecraft/textures/block/glass.png")).not.toBeNull();
+
+  // 2) 이전 버전 호환 복구(재업로드된 팩): 1.21.4(format 46) 내보내기 시 문자열 문법으로 자동 복원
+  const customOut = await JSZip.loadAsync(
+    await (
+      await exportResourcePackZip(zip, new Map(), {
+        mcmetaEdits: { packFormat: 46 },
+        excludeVanillaModels: false,
+      })
+    ).arrayBuffer()
+  );
+  const sanitized = JSON.parse(
+    await customOut.file("assets/minecraft/models/block/glass.json")!.async("string")
+  );
+  expect(sanitized).toEqual({
+    parent: "minecraft:block/cube_all",
+    textures: { all: "minecraft:block/glass" },
+  });
 });

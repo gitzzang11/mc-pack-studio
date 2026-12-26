@@ -46,6 +46,7 @@ interface ToolPanelProps {
   selectedPath: string | null;
   canvasSize: { width: number; height: number };
   zipInstance: JSZip | null;
+  vanillaZipInstance?: JSZip | null;
   modifiedTextures: Map<string, Blob>;
   isSelectedModified: boolean;
   isFreeTransformActive: boolean;
@@ -181,6 +182,7 @@ export const ToolPanel = memo(function ToolPanel({
   selectedPath,
   canvasSize,
   zipInstance,
+  vanillaZipInstance = null,
   modifiedTextures,
   isSelectedModified,
   isFreeTransformActive,
@@ -257,6 +259,7 @@ export const ToolPanel = memo(function ToolPanel({
         selectedPath={selectedPath}
         canvasSize={canvasSize}
         zipInstance={zipInstance}
+        vanillaZipInstance={vanillaZipInstance}
         modifiedTextures={modifiedTextures}
         onSelectTexturePath={onSelectTexturePath}
       />

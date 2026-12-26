@@ -4,7 +4,12 @@ import {
   readPackMcmeta,
   type PackMcmetaEdits,
 } from "@/lib/pack-mcmeta";
+import { DEFAULT_PACK_FORMAT } from "@/lib/pack-versions";
 import type { FileTreeNode, ResourcePackMeta } from "@/types/editor";
+
+const FIRST_SPRITE_OBJECT_FORMAT = 84; // 26.1+ (glass / redstone models use { sprite, force_translucent })
+const FIRST_SHADE_OVERRIDE_FORMAT = 88; // 26.2+ (element shade_direction_override)
+const LAST_PLURAL_TEXTURE_FORMAT = 3; // 1.6.1-1.12.2 (textures/blocks, textures/items)
 
 export interface ParsedResourcePack {
   zip: JSZip;
@@ -231,6 +236,123 @@ export interface ExportResourcePackOptions {
   mcmetaEdits?: PackMcmetaEdits;
   /** 수정한 텍스처와 팩이 동작하는 데 필요한 파일만 포함 */
   onlyModified?: boolean;
+  /** 기본 바닐라 팩에서 미리보기용으로 포함된 models/block/*.json은 내보내기에서 제외 */
+  excludeVanillaModels?: boolean;
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isBlockModelJsonPath(entryPath: string): boolean {
+  return /(^|\/)assets\/[^/]+\/models\/block\/.*\.json$/i.test(entryPath);
+}
+
+/**
+ * 26.1+(format >= 84)에서 도입된 { sprite, force_translucent } 텍스처 객체와
+ * 26.2+(format >= 88)의 shade_direction_override를 이전 마인크래프트 버전용 문법으로 변환합니다.
+ */
+export function sanitizeBlockModelJsonForFormat(
+  raw: string,
+  targetFormat: number
+): string {
+  if (targetFormat >= FIRST_SHADE_OVERRIDE_FORMAT) {
+    return raw;
+  }
+  if (!/sprite|shade_direction_override/.test(raw)) {
+    return raw;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.replace(/^\uFEFF/, ""));
+  } catch {
+    return raw;
+  }
+  if (!isObjectRecord(parsed)) {
+    return raw;
+  }
+
+  let modified = false;
+  const next: Record<string, unknown> = { ...parsed };
+
+  if (
+    targetFormat < FIRST_SPRITE_OBJECT_FORMAT &&
+    isObjectRecord(parsed.textures)
+  ) {
+    const nextTextures: Record<string, unknown> = { ...parsed.textures };
+    for (const [key, val] of Object.entries(parsed.textures)) {
+      if (isObjectRecord(val) && typeof val.sprite === "string") {
+        nextTextures[key] = val.sprite;
+        modified = true;
+      }
+    }
+    if (modified) {
+      next.textures = nextTextures;
+    }
+  }
+
+  if (
+    targetFormat < FIRST_SHADE_OVERRIDE_FORMAT &&
+    Array.isArray(parsed.elements)
+  ) {
+    let elementsChanged = false;
+    const nextElements = parsed.elements.map((el) => {
+      if (isObjectRecord(el) && "shade_direction_override" in el) {
+        const rest = { ...el };
+        delete rest.shade_direction_override;
+        elementsChanged = true;
+        return rest;
+      }
+      return el;
+    });
+    if (elementsChanged) {
+      next.elements = nextElements;
+      modified = true;
+    }
+  }
+
+  return modified ? JSON.stringify(next, null, 2) : raw;
+}
+
+/**
+ * 1.12.2 이하(pack_format <= 3)로 내보낼 때 현대 텍스처 경로(block/ · item/)를
+ * 구버전 폴더(blocks/ · items/)와 유리 파일명 규칙으로 변환합니다.
+ */
+export function mapTexturePathForFormat(
+  entryPath: string,
+  targetFormat: number,
+  preserveExistingLegacy = false
+): string {
+  if (targetFormat > LAST_PLURAL_TEXTURE_FORMAT || preserveExistingLegacy) {
+    return entryPath;
+  }
+  const match = entryPath.match(
+    /^(.*assets\/minecraft\/textures\/)(block|item)\/(.+)$/i
+  );
+  if (!match) {
+    return entryPath;
+  }
+
+  const prefix = match[1];
+  const group = match[2].toLowerCase();
+  const rest = match[3];
+  if (group === "item") {
+    return `${prefix}items/${rest}`;
+  }
+
+  const glassMatch = rest.match(
+    /^([a-z_]+)_stained_glass(_pane_top)?\.png(\.mcmeta)?$/i
+  );
+  if (glassMatch) {
+    const rawColor = glassMatch[1].toLowerCase();
+    const legacyColor = rawColor === "light_gray" ? "silver" : rawColor;
+    const paneSuffix = glassMatch[2] ?? "";
+    const mcmetaSuffix = glassMatch[3] ?? "";
+    return `${prefix}blocks/glass${paneSuffix}_${legacyColor}.png${mcmetaSuffix}`;
+  }
+
+  return `${prefix}blocks/${rest}`;
 }
 
 /**
@@ -240,35 +362,102 @@ export interface ExportResourcePackOptions {
 export async function exportResourcePackZip(
   zipInstance: JSZip,
   modifiedTextures: Map<string, Blob>,
-  { mcmetaEdits = {}, onlyModified = false }: ExportResourcePackOptions = {}
+  {
+    mcmetaEdits = {},
+    onlyModified = false,
+    excludeVanillaModels = false,
+  }: ExportResourcePackOptions = {}
 ): Promise<Blob> {
   const output = new JSZip();
   const mcmetaEntry = findPackMcmetaEntry(zipInstance);
   const mcmetaPath = mcmetaEntry?.name ?? "pack.mcmeta";
+  const mcmetaRaw = mcmetaEntry ? await mcmetaEntry.async("string") : null;
+  const nextMcmeta = applyPackMcmetaEdits(mcmetaRaw, mcmetaEdits);
+  const targetFormat =
+    readPackMcmeta(nextMcmeta).packFormat ?? DEFAULT_PACK_FORMAT;
+  const hasLegacyBlocksFolder = Object.keys(zipInstance.files).some((name) =>
+    /(^|\/)assets\/minecraft\/textures\/blocks\//i.test(name)
+  );
 
   if (onlyModified) {
     const packRoot = mcmetaPath.slice(0, -"pack.mcmeta".length);
-    const companions = [
-      `${packRoot}pack.png`,
-      ...Array.from(modifiedTextures.keys(), (path) => `${path}.mcmeta`),
-    ];
-    for (const path of companions) {
-      const entry = zipInstance.files[path];
-      if (entry) output.files[path] = entry;
+    const packPngEntry = zipInstance.files[`${packRoot}pack.png`];
+    if (packPngEntry && !packPngEntry.dir) {
+      output.files[`${packRoot}pack.png`] = packPngEntry;
+    }
+
+    for (const texPath of modifiedTextures.keys()) {
+      const companionPath = `${texPath}.mcmeta`;
+      const companionEntry = zipInstance.files[companionPath];
+      if (companionEntry && !companionEntry.dir) {
+        const mappedCompanion = mapTexturePathForFormat(
+          companionPath,
+          targetFormat,
+          hasLegacyBlocksFolder
+        );
+        if (mappedCompanion === companionPath) {
+          output.files[companionPath] = companionEntry;
+        } else {
+          output.file(mappedCompanion, await companionEntry.async("uint8array"));
+        }
+      }
     }
   } else {
-    Object.assign(output.files, zipInstance.files);
+    for (const [entryPath, entry] of Object.entries(zipInstance.files)) {
+      if (
+        excludeVanillaModels &&
+        (/(^|\/)assets\/[^/]+\/models\/block\/?$/i.test(entryPath) ||
+          isBlockModelJsonPath(entryPath))
+      ) {
+        continue;
+      }
+
+      if (entry.dir) {
+        if (
+          targetFormat <= LAST_PLURAL_TEXTURE_FORMAT &&
+          !hasLegacyBlocksFolder &&
+          /(^|\/)assets\/minecraft\/textures\/(block|item)\/?$/i.test(entryPath)
+        ) {
+          continue;
+        }
+        output.files[entryPath] = entry;
+        continue;
+      }
+
+      if (
+        !excludeVanillaModels &&
+        targetFormat < FIRST_SHADE_OVERRIDE_FORMAT &&
+        isBlockModelJsonPath(entryPath)
+      ) {
+        const raw = await entry.async("string");
+        const sanitized = sanitizeBlockModelJsonForFormat(raw, targetFormat);
+        if (sanitized !== raw) {
+          output.file(entryPath, sanitized);
+          continue;
+        }
+      }
+
+      const mappedPath = mapTexturePathForFormat(
+        entryPath,
+        targetFormat,
+        hasLegacyBlocksFolder
+      );
+      if (mappedPath !== entryPath) {
+        output.file(mappedPath, await entry.async("uint8array"));
+      } else {
+        output.files[entryPath] = entry;
+      }
+    }
   }
 
-  output.file(
-    mcmetaPath,
-    applyPackMcmetaEdits(
-      mcmetaEntry ? await mcmetaEntry.async("string") : null,
-      mcmetaEdits
-    )
-  );
+  output.file(mcmetaPath, nextMcmeta);
   for (const [path, blob] of modifiedTextures.entries()) {
-    output.file(path, blob);
+    const mappedPath = mapTexturePathForFormat(
+      path,
+      targetFormat,
+      hasLegacyBlocksFolder
+    );
+    output.file(mappedPath, blob);
   }
 
   return output.generateAsync({

@@ -19,6 +19,7 @@ interface Voxel3DPreviewProps {
   selectedPath: string;
   livePreviewUrl: string;
   zipInstance: JSZip | null;
+  vanillaZipInstance?: JSZip | null;
   modifiedTextures: Map<string, Blob>;
   wearableInfo: WearableInfo | null;
   rotation: { x: number; y: number };
@@ -329,6 +330,7 @@ export function Voxel3DPreview({
   selectedPath,
   livePreviewUrl,
   zipInstance,
+  vanillaZipInstance = null,
   modifiedTextures,
   wearableInfo,
   rotation,
@@ -663,7 +665,8 @@ export function Voxel3DPreview({
         selectedPath,
         livePreviewUrl,
         zipInstance,
-        modifiedTextures
+        modifiedTextures,
+        vanillaZipInstance
       );
       if (cancelled) return;
 
@@ -692,6 +695,7 @@ export function Voxel3DPreview({
     livePreviewUrl,
     modifiedTextures,
     selectedPath,
+    vanillaZipInstance,
     wearableInfo,
     zipInstance,
   ]);

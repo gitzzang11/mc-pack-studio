@@ -16,9 +16,14 @@ import {
 export const maxDuration = 60;
 
 const memoryPackCache = new BoundedCache<Uint8Array>(4);
+let cachedLatestReleaseId: string | null = null;
 
 function packCacheKey(version: string): string {
   return `v3-${version}`;
+}
+
+function getVanillaCacheDir(): string {
+  return path.join(os.tmpdir(), "craftpixel-vanilla-packs");
 }
 
 interface MojangManifest {
@@ -59,7 +64,8 @@ async function listLocalVanillaVersions(): Promise<string[]> {
 
 async function fetchOfficialClientJar(versionId?: string): Promise<{
   version: string;
-  buffer: Buffer;
+  buffer?: Buffer;
+  cachedBytes?: Uint8Array;
 }> {
   const manifestRes = await fetch(
     "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
@@ -71,6 +77,19 @@ async function fetchOfficialClientJar(versionId?: string): Promise<{
 
   const manifest = (await manifestRes.json()) as MojangManifest;
   const targetId = versionId || manifest.latest.release;
+  if (!versionId) cachedLatestReleaseId = manifest.latest.release;
+
+  const key = packCacheKey(targetId);
+  const mem = memoryPackCache.get(key);
+  if (mem) return { version: targetId, cachedBytes: mem };
+
+  const diskPath = path.join(getVanillaCacheDir(), `${key}.zip`);
+  if (existsSync(diskPath)) {
+    const bytes = new Uint8Array(await readFile(diskPath));
+    memoryPackCache.set(key, bytes);
+    return { version: targetId, cachedBytes: bytes };
+  }
+
   const versionMeta = manifest.versions.find((v) => v.id === targetId);
   if (!versionMeta) {
     throw new Error(`Minecraft 버전(${targetId})을 찾을 수 없습니다.`);
@@ -174,45 +193,51 @@ async function getOrCreateVanillaPack(requestedVersion?: string): Promise<{
   const targetVersion =
     requestedVersion && localVersions.includes(requestedVersion)
       ? requestedVersion
-      : localVersions[0] ?? requestedVersion ?? "1.21.4";
+      : localVersions[0] ?? requestedVersion ?? cachedLatestReleaseId;
 
-  const cacheKey = packCacheKey(targetVersion);
-  const cacheDir = path.join(os.tmpdir(), "craftpixel-vanilla-packs");
-  const diskCachePath = path.join(cacheDir, `${cacheKey}.zip`);
+  const cacheDir = getVanillaCacheDir();
+  if (targetVersion) {
+    const cacheKey = packCacheKey(targetVersion);
+    const diskCachePath = path.join(cacheDir, `${cacheKey}.zip`);
 
-  const memCached = memoryPackCache.get(cacheKey);
-  if (memCached) {
-    return {
-      version: targetVersion,
-      availableVersions: localVersions.length > 0 ? localVersions : [targetVersion],
-      zipBytes: memCached,
-      source: localVersions.includes(targetVersion)
-        ? "local-minecraft"
-        : "mojang-official",
-    };
-  }
+    const memCached = memoryPackCache.get(cacheKey);
+    if (memCached) {
+      return {
+        version: targetVersion,
+        availableVersions:
+          localVersions.length > 0 ? localVersions : [targetVersion],
+        zipBytes: memCached,
+        source: localVersions.includes(targetVersion)
+          ? "local-minecraft"
+          : "mojang-official",
+      };
+    }
 
-  if (existsSync(diskCachePath)) {
-    const cachedBuf = await readFile(diskCachePath);
-    const bytes = new Uint8Array(cachedBuf);
-    memoryPackCache.set(cacheKey, bytes);
-    return {
-      version: targetVersion,
-      availableVersions: localVersions.length > 0 ? localVersions : [targetVersion],
-      zipBytes: bytes,
-      source: localVersions.includes(targetVersion)
-        ? "local-minecraft"
-        : "mojang-official",
-    };
+    if (existsSync(diskCachePath)) {
+      const cachedBuf = await readFile(diskCachePath);
+      const bytes = new Uint8Array(cachedBuf);
+      memoryPackCache.set(cacheKey, bytes);
+      return {
+        version: targetVersion,
+        availableVersions:
+          localVersions.length > 0 ? localVersions : [targetVersion],
+        zipBytes: bytes,
+        source: localVersions.includes(targetVersion)
+          ? "local-minecraft"
+          : "mojang-official",
+      };
+    }
   }
 
   const versionsDir = getLocalVersionsDir();
-  const localJarPath = versionsDir
-    ? path.join(versionsDir, targetVersion, `${targetVersion}.jar`)
-    : null;
+  const localJarPath =
+    versionsDir && targetVersion
+      ? path.join(versionsDir, targetVersion, `${targetVersion}.jar`)
+      : null;
 
-  let jarBuffer: Buffer;
-  let resolvedVersion = targetVersion;
+  let jarBuffer: Buffer | undefined;
+  let cachedBytes: Uint8Array | undefined;
+  let resolvedVersion = targetVersion ?? "1.21.4";
   let source: "local-minecraft" | "mojang-official";
 
   if (localJarPath && existsSync(localJarPath)) {
@@ -221,14 +246,14 @@ async function getOrCreateVanillaPack(requestedVersion?: string): Promise<{
   } else {
     const downloaded = await fetchOfficialClientJar(requestedVersion);
     jarBuffer = downloaded.buffer;
+    cachedBytes = downloaded.cachedBytes;
     resolvedVersion = downloaded.version;
     source = "mojang-official";
   }
 
-  const zipBytes = await buildVanillaResourcePackFromJar(
-    jarBuffer,
-    resolvedVersion
-  );
+  const zipBytes =
+    cachedBytes ??
+    (await buildVanillaResourcePackFromJar(jarBuffer!, resolvedVersion));
 
   const resolvedKey = packCacheKey(resolvedVersion);
   memoryPackCache.set(resolvedKey, zipBytes);

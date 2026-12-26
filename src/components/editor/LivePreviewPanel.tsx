@@ -24,6 +24,7 @@ interface LivePreviewPanelProps {
   selectedPath: string | null;
   canvasSize: { width: number; height: number };
   zipInstance: JSZip | null;
+  vanillaZipInstance?: JSZip | null;
   modifiedTextures: Map<string, Blob>;
   onSelectTexturePath?: (path: string) => void;
 }
@@ -52,6 +53,7 @@ export function LivePreviewPanel({
   selectedPath,
   canvasSize,
   zipInstance,
+  vanillaZipInstance = null,
   modifiedTextures,
   onSelectTexturePath,
 }: LivePreviewPanelProps) {
@@ -300,6 +302,7 @@ export function LivePreviewPanel({
                 selectedPath={selectedPath}
                 livePreviewUrl={previewUrl}
                 zipInstance={zipInstance}
+                vanillaZipInstance={vanillaZipInstance}
                 modifiedTextures={modifiedTextures}
                 wearableInfo={wearableInfo}
                 rotation={rotation}
@@ -546,6 +549,7 @@ export function LivePreviewPanel({
                     selectedPath={selectedPath}
                     livePreviewUrl={previewUrl}
                     zipInstance={zipInstance}
+                    vanillaZipInstance={vanillaZipInstance}
                     modifiedTextures={modifiedTextures}
                     wearableInfo={wearableInfo}
                     rotation={rotation}

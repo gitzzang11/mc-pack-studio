@@ -912,7 +912,11 @@ export function ResourcePackEditor() {
         const zippedBlob = await exportResourcePackZip(
           zipInstance,
           modifiedTextures,
-          { mcmetaEdits, onlyModified }
+          {
+            mcmetaEdits,
+            onlyModified,
+            excludeVanillaModels: isDefaultPack,
+          }
         );
         const outputName = buildEditedZipFileName(packMeta.fileName, onlyModified);
         downloadZipBlob(zippedBlob, outputName);
@@ -936,7 +940,7 @@ export function ResourcePackEditor() {
         setIsExportingZip(false);
       }
     },
-    [isExportingZip, mcmetaEdits, modifiedTextures, packMeta, zipInstance]
+    [isDefaultPack, isExportingZip, mcmetaEdits, modifiedTextures, packMeta, zipInstance]
   );
 
   const handleOpenSettings = useCallback(() => {
@@ -1255,6 +1259,7 @@ export function ResourcePackEditor() {
           selectedPath={selectedPath}
           canvasSize={canvasSize}
           zipInstance={zipInstance}
+          vanillaZipInstance={vanillaZipInstance}
           modifiedTextures={modifiedTextures}
           isSelectedModified={selectedPath ? modifiedPaths.has(selectedPath) : false}
           isFreeTransformActive={Boolean(freeTransform)}

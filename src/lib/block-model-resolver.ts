@@ -26,9 +26,16 @@ interface RawElementDef {
   faces: Partial<Record<ModelFaceDir, RawFaceDef>>;
 }
 
+type RawTextureValue =
+  | string
+  | {
+      sprite?: string;
+      force_translucent?: boolean;
+    };
+
 interface RawBlockModel {
   parent?: string;
-  textures?: Record<string, string>;
+  textures?: Record<string, RawTextureValue>;
   elements?: RawElementDef[];
 }
 
@@ -92,9 +99,22 @@ function normalizeTextureRef(ref: string): string {
   return `${TEXTURE_PREFIX}${clean}.png`;
 }
 
+function extractRawTextureRef(value: unknown): string | null {
+  if (typeof value === "string") return value;
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    "sprite" in value &&
+    typeof (value as { sprite?: unknown }).sprite === "string"
+  ) {
+    return (value as { sprite: string }).sprite;
+  }
+  return null;
+}
+
 function resolveTextureVariable(
   rawRef: string,
-  textures: Record<string, string>
+  textures: Record<string, RawTextureValue>
 ): string | null {
   let current = rawRef;
   for (let hop = 0; hop < 12; hop++) {
@@ -102,7 +122,7 @@ function resolveTextureVariable(
       return normalizeTextureRef(current);
     }
     const key = current.slice(1);
-    const next = textures[key];
+    const next = extractRawTextureRef(textures[key]);
     if (!next) return null;
     current = next;
   }
@@ -110,10 +130,10 @@ function resolveTextureVariable(
 }
 
 async function readModelJson(
-  zip: JSZip,
+  zip: JSZip | null | undefined,
   modelPath: string
 ): Promise<RawBlockModel | null> {
-  const entry = zip.file(modelPath);
+  const entry = zip?.file(modelPath);
   if (!entry) return null;
   try {
     const raw = await entry.async("string");
@@ -125,9 +145,10 @@ async function readModelJson(
 
 async function resolveModelChain(
   zip: JSZip,
-  startModelPath: string
+  startModelPath: string,
+  fallbackZip?: JSZip | null
 ): Promise<{
-  textures: Record<string, string>;
+  textures: Record<string, RawTextureValue>;
   elements: RawElementDef[] | null;
 }> {
   const chain: RawBlockModel[] = [];
@@ -138,7 +159,11 @@ async function resolveModelChain(
     if (visited.has(currentPath)) break;
     visited.add(currentPath);
 
-    const parsed = await readModelJson(zip, currentPath);
+    const parsed: RawBlockModel | null =
+      (await readModelJson(zip, currentPath)) ??
+      (fallbackZip && fallbackZip !== zip
+        ? await readModelJson(fallbackZip, currentPath)
+        : null);
     if (!parsed) break;
     chain.push(parsed);
 
@@ -146,7 +171,7 @@ async function resolveModelChain(
   }
 
   // Merge root -> child so child textures/elements override parent
-  const mergedTextures: Record<string, string> = {};
+  const mergedTextures: Record<string, RawTextureValue> = {};
   let resolvedElements: RawElementDef[] | null = null;
 
   for (let i = chain.length - 1; i >= 0; i--) {
@@ -187,8 +212,9 @@ function getReverseModelIndex(zip: JSZip): Promise<Map<string, string[]>> {
             .replace(/\.json$/i, "");
 
           for (const val of Object.values(parsed.textures)) {
-            if (typeof val !== "string" || val.startsWith("#")) continue;
-            const texPath = normalizeTextureRef(val);
+            const rawRef = extractRawTextureRef(val);
+            if (!rawRef || rawRef.startsWith("#")) continue;
+            const texPath = normalizeTextureRef(rawRef);
             const list = index.get(texPath);
             if (list) {
               list.push(modelName);
@@ -249,10 +275,11 @@ function scoreCandidateModel(modelName: string, stem: string): number {
 
 async function findModelForTexture(
   zip: JSZip,
-  selectedPath: string
+  selectedPath: string,
+  fallbackZip?: JSZip | null
 ): Promise<{
   modelName: string;
-  textures: Record<string, string>;
+  textures: Record<string, RawTextureValue>;
   elements: RawElementDef[];
 } | null> {
   const fileName = selectedPath.slice(selectedPath.lastIndexOf("/") + 1);
@@ -263,7 +290,7 @@ async function findModelForTexture(
   if (paneTopMatch) {
     const baseGlass = paneTopMatch[1];
     const paneTexPath = `${TEXTURE_PREFIX}block/${baseGlass}.png`;
-    if (zip.file(paneTexPath)) {
+    if (zip.file(paneTexPath) || fallbackZip?.file(paneTexPath)) {
       return {
         modelName: `${baseGlass}_pane`,
         textures: {
@@ -312,8 +339,14 @@ async function findModelForTexture(
   for (const candidate of strippedCandidates) {
     if (!candidate) continue;
     const modelPath = `${MODEL_PREFIX}block/${candidate}.json`;
-    if (!zip.file(modelPath)) continue;
-    const resolved = await resolveModelChain(zip, modelPath);
+    const primaryHas = Boolean(zip.file(modelPath));
+    const fallbackHas = Boolean(fallbackZip && fallbackZip !== zip && fallbackZip.file(modelPath));
+    if (!primaryHas && !fallbackHas) continue;
+    const resolved = await resolveModelChain(
+      primaryHas ? zip : fallbackZip!,
+      modelPath,
+      fallbackZip
+    );
     if (resolved.elements && resolved.elements.length > 0) {
       return {
         modelName: candidate,
@@ -324,21 +357,23 @@ async function findModelForTexture(
   }
 
   // 2. Reverse index lookup (e.g., anvil_top -> anvil, bell_body -> bell_floor)
-  const reverseIndex = await getReverseModelIndex(zip);
-  const matches = reverseIndex.get(selectedPath);
-  if (matches && matches.length > 0) {
-    const sorted = [...matches].sort(
-      (a, b) => scoreCandidateModel(a, stem) - scoreCandidateModel(b, stem)
-    );
-    for (const modelName of sorted.slice(0, 6)) {
-      const modelPath = `${MODEL_PREFIX}block/${modelName}.json`;
-      const resolved = await resolveModelChain(zip, modelPath);
-      if (resolved.elements && resolved.elements.length > 0) {
-        return {
-          modelName,
-          textures: resolved.textures,
-          elements: resolved.elements,
-        };
+  for (const searchZip of fallbackZip && fallbackZip !== zip ? [zip, fallbackZip] : [zip]) {
+    const reverseIndex = await getReverseModelIndex(searchZip);
+    const matches = reverseIndex.get(selectedPath);
+    if (matches && matches.length > 0) {
+      const sorted = [...matches].sort(
+        (a, b) => scoreCandidateModel(a, stem) - scoreCandidateModel(b, stem)
+      );
+      for (const modelName of sorted.slice(0, 6)) {
+        const modelPath = `${MODEL_PREFIX}block/${modelName}.json`;
+        const resolved = await resolveModelChain(searchZip, modelPath, fallbackZip);
+        if (resolved.elements && resolved.elements.length > 0) {
+          return {
+            modelName,
+            textures: resolved.textures,
+            elements: resolved.elements,
+          };
+        }
       }
     }
   }
@@ -539,13 +574,17 @@ export async function resolveBlockModelGeometry(
   selectedPath: string,
   livePreviewUrl: string | null,
   zip: JSZip | null,
-  modified: Map<string, Blob>
+  modified: Map<string, Blob>,
+  fallbackZip?: JSZip | null
 ): Promise<ResolvedBlockModel> {
-  const discovered = zip ? await findModelForTexture(zip, selectedPath) : null;
+  const effectiveModelZip = zip ?? fallbackZip ?? null;
+  const discovered = effectiveModelZip
+    ? await findModelForTexture(effectiveModelZip, selectedPath, fallbackZip)
+    : null;
 
   let modelName = "cube";
   let elements: RawElementDef[];
-  let textureVars: Record<string, string>;
+  let textureVars: Record<string, RawTextureValue>;
 
   if (discovered) {
     modelName = discovered.modelName;
@@ -676,7 +715,11 @@ export async function resolveBlockModelGeometry(
       }
 
       const blob =
-        modified.get(path) ?? (zip ? await zip.file(path)?.async("blob") : undefined);
+        modified.get(path) ??
+        (zip ? await zip.file(path)?.async("blob") : undefined) ??
+        (fallbackZip && fallbackZip !== zip
+          ? await fallbackZip.file(path)?.async("blob")
+          : undefined);
       if (blob) {
         textures.set(path, await loadImageFromBlob(blob));
       }
